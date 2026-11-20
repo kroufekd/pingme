@@ -1248,10 +1248,10 @@ describe("network cleanup", () => {
     })
     const pairs = await count(t, "pairRequests")
     const limits = await count(t, "rateLimits")
-    expect(await t.mutation(internal.cleanup.network, {})).toEqual({ messages: 1, pairRequests: 0, rateLimits: limits })
+    expect(await t.mutation(internal.cleanup.network, {})).toEqual({ messages: 1, pairRequests: 0, rateLimits: limits, blobs: 0 })
     // Each paired Mac's request stays (with its sealed token) until its 10 minutes are up.
     expect(pairs).toBe(3)
     expect((await sync(t, dMac.token)).messages.map((m) => m.ref)).toEqual([fresh])
-    expect(await t.mutation(internal.cleanup.network, {})).toEqual({ messages: 0, pairRequests: 0, rateLimits: 0 })
+    expect(await t.mutation(internal.cleanup.network, {})).toEqual({ messages: 0, pairRequests: 0, rateLimits: 0, blobs: 0 })
   })
 })

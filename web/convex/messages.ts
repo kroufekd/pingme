@@ -15,7 +15,7 @@ import {
   sentRows,
   sentStatus,
 } from "./network"
-import { deviceInfo, deviceStatus, envelopeIn, inboxItem, sentRow } from "./validators"
+import { deviceInfo, deviceStatus, envelopeIn, filesIn, inboxItem, sentRow } from "./validators"
 
 // Pings between members. Text and replies are HPKE ciphertext made on the clients.
 
@@ -28,6 +28,7 @@ const sendArgs = {
   repeat: v.optional(v.string()),
   envelopes: v.array(envelopeIn),
   titleEnvelopes: v.array(envelopeIn),
+  files: v.optional(filesIn),
 }
 
 const sendError = v.union(
@@ -43,6 +44,8 @@ const sendError = v.union(
   v.literal("no-device"),
   v.literal("stale-devices"),
   v.literal("rate-limited"),
+  v.literal("no-file"),
+  v.literal("no-file-device"),
 )
 
 const sendResult = v.union(
@@ -119,6 +122,8 @@ export const deviceSync = internalMutation({
     ack: v.array(v.string()),
     statuses: v.array(deviceStatus),
     typing: v.optional(v.string()),
+    /** The app takes files. Remembered on the device, so senders seal file keys for it. */
+    files: v.optional(v.boolean()),
   },
   returns: v.union(
     unauthorized,
@@ -130,6 +135,7 @@ export const deviceSync = internalMutation({
     const { device } = auth
     const now = Date.now()
     if (now - device.lastSeen >= SEEN_GAP) await ctx.db.patch(device._id, { lastSeen: now })
+    if (args.files === true && device.files !== true) await ctx.db.patch(device._id, { files: true })
     await ackFor(ctx, device, args.ack)
     for (const s of args.statuses.slice(0, 100)) await applyDeviceStatus(ctx, device.userId, s, now)
     if (args.typing) {

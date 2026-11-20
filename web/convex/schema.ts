@@ -132,6 +132,8 @@ export default defineSchema({
     replyEnvelopes: v.optional(v.array(envelope)),
     // Legacy remote MCP message to the owner: plaintext, reply in `reply`.
     unencrypted: v.optional(v.literal(true)),
+    // Files sent with the ping: blob size, sealed names, the file key sealed to the sender's devices.
+    files: v.optional(v.object({ size: v.number(), names: v.string(), envelopes: v.array(envelope) })),
   })
     .index("by_taskRef", ["taskRef"])
     .index("by_senderId", ["senderId"])
@@ -151,6 +153,8 @@ export default defineSchema({
     createdAt: v.number(),
     lastSeen: v.number(),
     revokedAt: v.optional(v.number()),
+    // A Mac whose app takes files (it says so on /device/sync). Older Macs would drop them.
+    files: v.optional(v.literal(true)),
   })
     .index("by_userId", ["userId"])
     .index("by_tokenHash", ["tokenHash"]),
@@ -185,9 +189,28 @@ export default defineSchema({
     // Legacy remote MCP only: plaintext, flagged. Never set for network messages.
     text: v.optional(v.string()),
     unencrypted: v.optional(v.literal(true)),
+    // Files with the ping: blob size, sealed names, the file key sealed to the recipient's Macs that take files.
+    files: v.optional(v.object({ size: v.number(), names: v.string(), envelopes: v.array(envelope) })),
   })
     .index("by_ref", ["ref"])
     .index("by_toUserId", ["toUserId"])
+    .index("by_expiresAt", ["expiresAt"]),
+
+  // Encrypted files of one ping (one blob, ciphertext only). Uploaded before the ping under its ref,
+  // unsent for at most an hour. Sending sets the recipient and the Macs that may download it; the blob
+  // goes once each of them saved or discarded it, or when it expires with the ping.
+  blobs: defineTable({
+    ownerId: v.id("users"),
+    ref: v.string(),
+    storageId: v.id("_storage"),
+    size: v.number(),
+    createdAt: v.number(),
+    expiresAt: v.number(),
+    toUserId: v.optional(v.id("users")),
+    targets: v.optional(v.array(v.id("devices"))),
+    doneBy: v.optional(v.array(v.id("devices"))),
+  })
+    .index("by_ref", ["ref"])
     .index("by_expiresAt", ["expiresAt"]),
 
   // A Mac asking to join an account. The browser approves it with the hash of the secret

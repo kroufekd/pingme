@@ -44,7 +44,7 @@ UTF-8 text itself, no JSON around it.
 - One envelope per target device: `{ "deviceId": string, "enc": string, "ct": string }`, sealed to
   that device's `publicKey`.
 - AAD = UTF-8 of `"pingme v1|" + kind + "|" + ref + "|" + fromUserId + "|" + toUserId`,
-  `kind` is `title` or `reply`.
+  `kind` is `title`, `reply` or `files` (the key of the ping's files, see [Files](#files)).
 - **`fromUserId` and `toUserId` are always the ping's sender and recipient, for both kinds. A reply
   does not swap them.** Every payload that carries an envelope also carries `ref`, `fromUserId`
   and `toUserId`, so the reader rebuilds the AAD from the same object.
@@ -342,6 +342,48 @@ starts a pairing on their own Mac and then talks you into typing its code; that 
 device is listed with a remove button (web "Devices", `POST /device/devices/revoke` for the
 Mac) and a new Mac is announced on the person's other devices.
 
+## Files
+
+A ping can carry up to 10 files, 10 MiB together. They travel as one encrypted blob per ping;
+the server stores only that ciphertext and its size, never names, contents or the key.
+
+Crypto (`web/src/lib/files.ts`, `mac/Sources/Files.swift`, vectors in `shared/files-vectors.json`):
+
+- The sender makes a random 32-byte file key per ping.
+- `box(key, plaintext, aad)` = ChaCha20-Poly1305 with a random 12-byte nonce. Output
+  `nonce | ciphertext | 16-byte tag` (CryptoKit's `ChaChaPoly.SealedBox.combined`).
+- `blob` = `box(key, every file's bytes one after another, "pingme files v1|blob|" + ref)`, raw bytes.
+- `names` = base64 of `box(key, UTF-8 JSON [{ "name": string, "size": number }], "pingme files v1|names|" + ref)`.
+  Names are cleaned on both sides (last path part, no control characters or direction marks, at
+  most 120 characters); the sizes must add up to the opened blob exactly.
+- The key goes in HPKE envelopes, kind `files`, plaintext = the key as standard base64 (44 chars):
+  one per recipient Mac that takes files (`envelopes`), and one per sender device that should list
+  the files (`titleEnvelopes`).
+
+Flow:
+
+1. Upload the blob under the ping's ref (before sending): `POST /device/files?ref=<ref>` (Mac,
+   `Authorization: Device <token>`) or `POST /files?ref=<ref>` (web, `Authorization: Bearer <Convex
+   Auth token>`, CORS allowed). Body: the raw blob, at most 10 MiB + 28 bytes.
+   `200 { "ok": true, "ref", "size" }`. A second upload under the same unsent ref replaces the first.
+   Errors: `400 bad-ref | bad-request`, `409 ref-taken` (sent already, or someone else's upload),
+   `413 too-large`, `429 rate-limited` (50 MiB a day per person).
+2. Send the ping with `files: { names, envelopes, titleEnvelopes }` (`messages.send` and
+   `POST /device/send`). `envelopes` must be exactly the recipient's active Macs with `files: true`.
+   Errors: `409 no-file` (no upload of yours under this ref), `409 no-file-device` (none of their
+   Macs takes files: an older app), `409 stale-devices` (the device lists, with `files` flags).
+3. The recipient's Mac sees `files: { size, names, envelope }` on the `InboxItem` (its own key
+   envelope, or `null`). Nothing is downloaded until the person chooses to.
+4. `GET /device/files?ref=<ref>` answers the blob (`application/octet-stream`) to a Mac the key
+   was sealed for. `404 not-found` for anyone else, after it was handled, or once expired.
+5. `POST /device/files/done { "ref" }` after the files were saved or discarded. The blob is
+   deleted once every target Mac that is still active did.
+
+A Mac says it takes files with `"caps": ["files"]` on `/device/sync`; from then on its
+`DeviceInfo` has `files: true`. The sender's `SentRow` has `files: { size, names, key }` (`key`:
+this device's envelope or `null`). An unsent upload is deleted after an hour, a sent blob at the
+latest with its ping (7 days after it is due).
+
 ## Mac: device API
 
 Every call below needs `Authorization: Device <token>`. A missing, unknown or revoked token is
@@ -365,11 +407,12 @@ poll faster; while the live feed is down, poll every 3 s for a minute, then ever
 {
   "ack": ["<ref>", "..."],
   "statuses": [{ "ref": "<ref>", "status": "popped", "at": 1731850000000, "snoozedUntil": 1731853600000 }],
-  "typing": "<ref>"
+  "typing": "<ref>",
+  "caps": ["files"]
 }
 ```
 
-All fields optional. `ack`: refs stored on this Mac (max 100). `statuses` (max 100) for pings
+All fields optional. `caps`: what this app can do; `files` makes it a target for files. `ack`: refs stored on this Mac (max 100). `statuses` (max 100) for pings
 sent to you: `status` one of `waiting`, `popped`, `seen`, `done`, `snoozed` (`snoozedUntil` only
 with `snoozed`); a status older than the stored one is ignored; malformed or foreign items are
 skipped, so drop the whole batch from the outbox after a 200. Replies do not go here.
@@ -395,6 +438,7 @@ type InboxItem = {
   envelope: { enc: string; ct: string } | null // yours, kind "title"; null only when unencrypted
   text: string | null                          // plaintext, only when unencrypted
   unencrypted: boolean                         // legacy remote MCP only, never for network pings
+  files?: { size: number; names: string; envelope: { enc: string; ct: string } | null } // see Files
 }
 ```
 
@@ -523,8 +567,8 @@ contact), `400 bad-request`. The Mac offers it under a contact's key fingerprint
 | `not-member` | 403 | web only: signed in but not a member |
 | `bad-code` | - | web only (`approvePairing`): the pairing code does not match |
 | `not-found` | 404 | unknown, foreign, used or expired |
-| `ref-taken`, `no-device`, `stale-devices`, `pair-exists` | 409 | conflict, see the endpoint |
-| `too-large` | 413 | body over 64 KB |
+| `ref-taken`, `no-device`, `stale-devices`, `pair-exists`, `no-file`, `no-file-device` | 409 | conflict, see the endpoint |
+| `too-large` | 413 | body over 64 KB (a file upload: over 10 MiB + 28 bytes) |
 | `rate-limited`, `too-many-invites` | 429 | limit reached |
 
 ## Limits
@@ -539,6 +583,7 @@ contact), `400 bad-request`. The Mac offers it under a contact's key fingerprint
 | invite links | 10 new per hour, 20 open per member, 7 days each |
 | active devices | 10 web and 10 Mac per person (least recently seen is revoked) |
 | undelivered message | 7 days |
+| files | 10 per ping, 10 MiB per ping, 50 MiB per person and day; unsent upload 1 hour |
 | status row | 7 days after its last change, 24 hours after done |
 | envelopes per list | 10 (`envelopes` on send), 20 otherwise |
 | `online` | a Mac `/device/sync` within 5 minutes (`lastSeen` is written at most every 30 s) |

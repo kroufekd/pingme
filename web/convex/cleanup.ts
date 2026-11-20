@@ -2,6 +2,7 @@ import { v } from "convex/values"
 import { internalMutation } from "./_generated/server"
 import { DAY } from "./model"
 import { dropAllowlistIfUnused } from "./network"
+import { dropBlob } from "./files"
 
 const BATCH = 500
 const COMMAND_TTL = 60 * DAY
@@ -59,12 +60,13 @@ export const run = internalMutation({
 })
 
 /**
- * Every 10 minutes: deletes expired messages (undelivered after 7 days), expired pairing
- * requests (10 minutes) and finished rate limit windows. Bounded index ranges, as above.
+ * Hourly: deletes expired messages (undelivered after 7 days), expired pairing requests
+ * (10 minutes), finished rate limit windows and expired files (unsent uploads after an hour,
+ * sent ones with their ping). Bounded index ranges, as above.
  */
 export const network = internalMutation({
   args: {},
-  returns: v.object({ messages: v.number(), pairRequests: v.number(), rateLimits: v.number() }),
+  returns: v.object({ messages: v.number(), pairRequests: v.number(), rateLimits: v.number(), blobs: v.number() }),
   handler: async (ctx) => {
     const now = Date.now()
     const messages = await ctx.db
@@ -82,7 +84,13 @@ export const network = internalMutation({
       .withIndex("by_expiresAt", (q) => q.lt("expiresAt", now))
       .take(BATCH)
     for (const r of rateLimits) await ctx.db.delete(r._id)
-    return { messages: messages.length, pairRequests: pairRequests.length, rateLimits: rateLimits.length }
+    // Fewer per run: each one also deletes a stored file.
+    const blobs = await ctx.db
+      .query("blobs")
+      .withIndex("by_expiresAt", (q) => q.lt("expiresAt", now))
+      .take(100)
+    for (const b of blobs) await dropBlob(ctx, b)
+    return { messages: messages.length, pairRequests: pairRequests.length, rateLimits: rateLimits.length, blobs: blobs.length }
   },
 })
 
