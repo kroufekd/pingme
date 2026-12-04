@@ -41,6 +41,7 @@ Swift and SwiftUI, one executable. `Pingme` is the app; `Pingme mcp` is the MCP 
 | `ReplyWatch.swift`, `AgentSent.swift` | Replies to pings sent from this Mac or by an agent on it |
 | `ContactNews.swift` | "Michal joined" notes, remembered locally |
 | `MCPServer.swift` | The stdio MCP server (`contacts`, `ping`, `status`, `reply`, `inbox`) |
+| `ClaudeSessions.swift` | Claude app sessions beside the notch, read only from the Claude app's records on this Mac |
 | `AgentBridge.swift` | Claude Code sessions that finish and wait on you (with the session hook), and their Haiku recap |
 | `AutoAck.swift` | The automatic "passed it on" note to another agent |
 | `Triage.swift` | Claude Haiku's short report on a message for your agent |

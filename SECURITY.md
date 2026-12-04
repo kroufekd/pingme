@@ -64,6 +64,10 @@ They run `claude` on your Mac with Claude Haiku, so the text they read goes to A
 
 Text from other people reaches an agent quoted as JSON and labeled as information only (`quoted` in `mac/Sources/MCPServer.swift`). That makes prompt injection harder, not impossible.
 
+## What it reads on your Mac
+
+**Sessions beside the notch** (`mac/Sources/ClaudeSessions.swift`). pingme reads the Claude app's own session records in `~/Library/Application Support/Claude/claude-code-sessions`: each session's title, whether it is working or waits on you, and when. It only reads them, and nothing of it leaves the Mac. Clicking a session opens it in the Claude app through a `claude://` link.
+
 ## What the installer changes
 
 `./mac/install.sh` builds the app in `mac/build/` and `mac/.build/` inside the repo, then:
