@@ -206,7 +206,8 @@ enum Fmt {
 
 // MARK: - Icons
 
-/// App icon: the lavender note with a tick, held by the magnet. Same drawing as the web favicon (64 unit grid).
+/// App icon: the wave. An orange dot, a cream ring around it and a fainter ring further out, like a ping
+/// spreading. Same drawing as the web favicon (64 unit grid).
 func renderIcon(size: Int, fullBleed: Bool) -> Data? {
     guard let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: size, pixelsHigh: size,
                                      bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
@@ -218,102 +219,52 @@ func renderIcon(size: Int, fullBleed: Bool) -> Data? {
     let body = fullBleed ? NSRect(x: 0, y: 0, width: s, height: s) : NSRect(x: s * 0.1, y: s * 0.1, width: s * 0.8, height: s * 0.8)
     let shape = fullBleed ? NSBezierPath(rect: body)
         : NSBezierPath(roundedRect: body, xRadius: body.width * 0.225, yRadius: body.width * 0.225)
-    NSGradient(starting: NSColor(hex: 0x0F0F10), ending: NSColor(hex: 0x232326))?.draw(in: shape, angle: 90)
+    NSColor(hex: 0x1B1914).setFill()
+    shape.fill()
 
     let u = body.width / 64
-    // SVG coordinates (y down) to the bitmap (y up).
-    func pt(_ x: CGFloat, _ y: CGFloat) -> NSPoint {
-        NSPoint(x: body.minX + x * u, y: body.minY + (64 - y) * u)
+    let c = NSPoint(x: body.midX, y: body.midY)
+    func circle(_ r: CGFloat) -> NSBezierPath {
+        NSBezierPath(ovalIn: NSRect(x: c.x - r * u, y: c.y - r * u, width: 2 * r * u, height: 2 * r * u))
     }
-    func shadow(_ alpha: CGFloat, blur: CGFloat, drop: CGFloat) {
-        let sh = NSShadow()
-        sh.shadowColor = NSColor.black.withAlphaComponent(alpha)
-        sh.shadowBlurRadius = blur * u
-        sh.shadowOffset = NSSize(width: 0, height: -drop * u)
-        sh.set()
+    let cream = NSColor(hex: 0xF3EBD9)
+    for (r, alpha) in [(CGFloat(22.5), CGFloat(0.35)), (14, 1)] {
+        let ring = circle(r)
+        ring.lineWidth = 3.5 * u
+        cream.withAlphaComponent(alpha).setStroke()
+        ring.stroke()
     }
-
-    // The note, tilted a little.
-    NSGraphicsContext.saveGraphicsState()
-    let pivot = pt(32, 35)
-    let tilt = NSAffineTransform()
-    tilt.translateX(by: pivot.x, yBy: pivot.y)
-    tilt.rotate(byDegrees: 6)
-    tilt.translateX(by: -pivot.x, yBy: -pivot.y)
-    tilt.concat()
-    let corner = pt(13, 54)
-    let note = NSBezierPath(roundedRect: NSRect(x: corner.x, y: corner.y, width: 38 * u, height: 38 * u), xRadius: 3.5 * u, yRadius: 3.5 * u)
-    NSGraphicsContext.saveGraphicsState()
-    shadow(0.4, blur: 3, drop: 1.6)
-    NSColor(hex: 0xD9D9DD).setFill()
-    note.fill()
-    NSGraphicsContext.restoreGraphicsState()
-    NSGradient(starting: NSColor(hex: 0xCFCFD4), ending: NSColor(hex: 0xE6E6EA))?.draw(in: note, angle: 90)
-    let check = NSBezierPath()
-    check.move(to: pt(22.5, 37.5))
-    check.line(to: pt(29, 44))
-    check.line(to: pt(42, 29.5))
-    check.lineWidth = 5 * u
-    check.lineCapStyle = .round
-    check.lineJoinStyle = .round
-    NSColor(hex: 0x0F0F10).setStroke()
-    check.stroke()
-    NSGraphicsContext.restoreGraphicsState()
-
-    // The magnet on the top edge.
-    let c = pt(32, 15.5)
-    let r = 7 * u
-    let magnet = NSBezierPath(ovalIn: NSRect(x: c.x - r, y: c.y - r, width: 2 * r, height: 2 * r))
-    NSGraphicsContext.saveGraphicsState()
-    shadow(0.45, blur: 1.6, drop: 1)
     NSColor(hex: 0xFF6A13).setFill()
-    magnet.fill()
-    NSGraphicsContext.restoreGraphicsState()
-    NSGradient(colors: [NSColor(hex: 0xFFA060), NSColor(hex: 0xFF6A13), NSColor(hex: 0xC94A00)])?
-        .draw(in: magnet, relativeCenterPosition: NSPoint(x: -0.3, y: 0.4))
-    let g = pt(29.8, 13.2)
-    NSColor.white.withAlphaComponent(0.55).setFill()
-    NSBezierPath(ovalIn: NSRect(x: g.x - 2.2 * u, y: g.y - 2.2 * u, width: 4.4 * u, height: 4.4 * u)).fill()
+    circle(6).fill()
 
     ctx.flushGraphics()
     NSGraphicsContext.restoreGraphicsState()
     return rep.representation(using: .png, properties: [:])
 }
 
-/// Menu bar icon: a note under its magnet. A tick when calm, filled with an exclamation mark when something is due.
+/// Menu bar icon: the wave in one color. Thin rings when calm, a bold dot and ring when something is due.
 func menuBarIcon(due: Bool) -> NSImage {
     let image = NSImage(size: NSSize(width: 18, height: 18), flipped: false) { _ in
         guard let ctx = NSGraphicsContext.current else { return false }
-        NSColor.black.setFill()
-        NSColor.black.setStroke()
-        if due {
-            NSBezierPath(roundedRect: NSRect(x: 3, y: 1, width: 12, height: 12), xRadius: 2.2, yRadius: 2.2).fill()
-            ctx.compositingOperation = .destinationOut
-            let bar = NSBezierPath()
-            bar.move(to: NSPoint(x: 9, y: 9.8))
-            bar.line(to: NSPoint(x: 9, y: 6.6))
-            bar.lineWidth = 1.8
-            bar.lineCapStyle = .round
-            bar.stroke()
-            NSBezierPath(ovalIn: NSRect(x: 7.9, y: 2.9, width: 2.2, height: 2.2)).fill()
-        } else {
-            let note = NSBezierPath(roundedRect: NSRect(x: 3.7, y: 1.7, width: 10.6, height: 10.6), xRadius: 1.8, yRadius: 1.8)
-            note.lineWidth = 1.4
-            note.stroke()
-            let check = NSBezierPath()
-            check.move(to: NSPoint(x: 6.4, y: 6.9))
-            check.line(to: NSPoint(x: 8.2, y: 5.1))
-            check.line(to: NSPoint(x: 11.6, y: 8.9))
-            check.lineWidth = 1.4
-            check.lineCapStyle = .round
-            check.lineJoinStyle = .round
-            check.stroke()
+        func circle(_ r: CGFloat) -> NSBezierPath {
+            NSBezierPath(ovalIn: NSRect(x: 9 - r, y: 9 - r, width: 2 * r, height: 2 * r))
         }
-        // The magnet, with a small gap around it so it reads at this size.
-        ctx.compositingOperation = .destinationOut
-        NSBezierPath(ovalIn: NSRect(x: 5.4, y: 9.6, width: 7.2, height: 7.2)).fill()
-        ctx.compositingOperation = .sourceOver
-        NSBezierPath(ovalIn: NSRect(x: 6.5, y: 10.7, width: 5, height: 5)).fill()
+        NSColor.black.setFill()
+        if due {
+            circle(8.4).fill()
+            ctx.compositingOperation = .destinationOut
+            circle(6.1).fill()
+            ctx.compositingOperation = .sourceOver
+            circle(3).fill()
+        } else {
+            circle(2.1).fill()
+            for (r, width, alpha) in [(CGFloat(5), CGFloat(1.5), CGFloat(1)), (8, 1.3, 0.4)] {
+                let ring = circle(r)
+                ring.lineWidth = width
+                NSColor.black.withAlphaComponent(alpha).setStroke()
+                ring.stroke()
+            }
+        }
         return true
     }
     image.isTemplate = true
