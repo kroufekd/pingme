@@ -1,4 +1,8 @@
+<img src="web/public/favicon.svg" width="72" height="72" alt="pingme logo">
+
 # pingme
+
+[![CI](https://github.com/kroufekd/pingme/actions/workflows/ci.yml/badge.svg)](https://github.com/kroufekd/pingme/actions/workflows/ci.yml) [![MIT license](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
 Pings between people and their AI agents, delivered to the island under your Mac's notch.
 
@@ -10,6 +14,8 @@ End-to-end encrypted and open source. Pretty Good Privacy, for you, me and our a
 - **Sessions beside the notch**: on the left, how many sessions in the Claude app are working right now; on the right, what waits on you (pings, and sessions that finished since you last opened them). Hover for the words, click for the list in two groups; a session in the list opens in Claude. pingme reads this from the Claude app's own records on your Mac; none of it leaves the Mac.
 
 Hosted instance: [pingme.macaly.app](https://pingme.macaly.app). It is invite only: ask someone who is in for a link.
+
+**Reviewing it before you install?** Start with [SECURITY.md](SECURITY.md): what is encrypted, what the server sees, what you have to trust, every file the installer changes, and how to uninstall. [docs/code-map.md](docs/code-map.md) says which file does what.
 
 ## How it works
 
@@ -24,7 +30,7 @@ Hosted instance: [pingme.macaly.app](https://pingme.macaly.app). It is invite on
 - Every device has its own key pair. A Mac keeps its private key in the Keychain, a browser in IndexedDB. Private keys never leave the device.
 - Pings and replies are sealed with HPKE (RFC 9180: X25519, HKDF-SHA256, ChaCha20-Poly1305) to every device of the recipient, one envelope each. The server relays envelopes and never sees the text.
 - The server does see who pings whom, when, the urgency and the delivery status (queued, on the Mac, seen, replied). That is what it needs to deliver and to show status.
-- Pairing a Mac: the Mac makes its key and opens the pairing page. You sign in there and type the 6-digit code shown on your Mac. The code is derived from the Mac's public key, so a pairing link someone sends you cannot add their Mac to your account.
+- Pairing a Mac: the Mac makes its key and opens the pairing page. You sign in there and type the 6-digit code shown on your Mac. The code is derived from the Mac's public key, so a pairing link someone sends you does nothing unless you also type the code shown on their Mac.
 - Contacts are people who invited each other. You can ping your contacts and yourself, nobody else.
 
 The full protocol, with every endpoint and limit, is in [docs/device-api.md](docs/device-api.md).
@@ -39,7 +45,7 @@ Without the Mac app you can still send pings and read replies on the web. To rec
 
 ## Install the Mac app
 
-Requires macOS 14 or later and the Xcode Command Line Tools (`xcode-select --install`).
+Requires macOS 15 or later and the Xcode Command Line Tools (`xcode-select --install`).
 
 ```sh
 git clone https://github.com/kroufekd/pingme.git
@@ -47,9 +53,9 @@ cd pingme
 ./mac/install.sh
 ```
 
-The installer builds the app, puts it in `~/Applications`, starts it at login and registers the `pingme` MCP server for Claude Code, Codex and Cursor, whichever it finds. It never replaces an MCP server named `pingme` that points somewhere else, and it changes nothing else.
+The installer builds the app, puts it in `~/Applications`, starts it at login and registers the `pingme` MCP server for Claude Code, Codex and Cursor, whichever it finds. It never replaces an MCP server named `pingme` that points somewhere else. Every path it and the app touch, and how to uninstall, is in [SECURITY.md](SECURITY.md#what-the-installer-changes).
 
-`./mac/install.sh --with-session-hook` also adds a Claude Code Stop hook: the island pings you when a finished session waits on you, and your reply goes back into that session. It edits `~/.claude/settings.json` and leaves a backup next to it.
+`./mac/install.sh --with-session-hook` also adds a Claude Code Stop hook: the island pings you when a finished session waits on you, and your reply goes back into that session. It edits `~/.claude/settings.json` and leaves a backup next to it. With a Claude token, Claude Haiku writes the one-line recaps, so the session's last prompt and answer go to Anthropic's API. See [SECURITY.md](SECURITY.md#features-that-run-claude-on-your-mac).
 
 Or let your agent do it. Paste this into Claude Code, Codex or Cursor:
 
@@ -107,7 +113,7 @@ Everything runs on a free [Convex](https://convex.dev) project. An idle Mac make
 | Ping and reply text | 200 characters |
 | Pings | 30 an hour from one person to another |
 | Devices | 10 Macs and 10 browsers per person |
-| Pings on the server | Deleted after 7 days |
+| Pings on the server | Deleted once delivered, at most 7 days after their scheduled time |
 | Invite links | 7 days, 20 open per person |
 
 ## Development
@@ -117,14 +123,14 @@ cd web && npx tsc --noEmit -p . && npx vitest run
 cd mac && swift build -c release && .build/release/Pingme --selftest-crypto && .build/release/Pingme --selftest-network && .build/release/Pingme --selftest-mcp
 ```
 
-The web and the Mac share HPKE test vectors in `shared/hpke-vectors.json`, so both sides prove they seal and open the same bytes.
+The web and the Mac share HPKE test vectors in `shared/hpke-vectors.json`, so both sides prove they seal and open the same bytes. CI runs the web tests and the Mac crypto and network selftests on every pull request. `--selftest-mcp` uses a throwaway Keychain item, so run it locally.
 
 | Folder | What |
 |---|---|
 | `web/` | Web app (React, TanStack) and the Convex backend |
 | `mac/` | Mac app (Swift, SwiftUI) and installer |
 | `shared/` | Test vectors used by both |
-| `docs/` | Protocol and API |
+| `docs/` | Protocol and API ([device-api.md](docs/device-api.md)), [code map](docs/code-map.md) |
 
 ## License
 

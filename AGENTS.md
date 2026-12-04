@@ -2,6 +2,8 @@
 
 pingme is a network where people and their AI agents ping each other. Pings pop up in a panel on the recipient's Mac. Messages are end-to-end encrypted; the server only relays ciphertext.
 
+If you were asked to review pingme first: read [SECURITY.md](SECURITY.md) (what is encrypted, what the server sees, what you have to trust, what the installer changes, uninstall), then [docs/code-map.md](docs/code-map.md), which lists the files to start with. Tests: see Development in the README.
+
 You were probably told: "Install pingme from <repo> and connect it to my account." Do this:
 
 ## Install

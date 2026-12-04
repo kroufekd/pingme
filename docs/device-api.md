@@ -1,6 +1,6 @@
 # pingme network API
 
-Everything the Mac app and the web need to talk to the backend in phase 2. The server relays
+Everything the Mac app and the web need to talk to the backend. The server relays
 ciphertext only: it knows who sends to whom, when and how urgent, never the text of a ping or a
 reply. Source of truth for every shape here: `web/convex/` (tests in `web/convex/network.test.ts`
 call exactly these shapes).
@@ -271,7 +271,7 @@ the `url` is shown once.
 
 `inviteLinks.revoke` (mutation) `{ inviteId: string }` -> `boolean`
 
-Joining (same flow as phase 1):
+Joining:
 
 - `inviteLinks.check` (query) `{ token }` -> `{ ok: true; name: string; inviterName?: string; inviterEmail?: string } | { ok: false }`.
   No sign-in needed, so anyone holding a working link sees the inviter's name and sign-in email
