@@ -55,7 +55,7 @@ final class SyncEngine {
 
     /// Sync right away when there is something to send.
     func noteLocalChange() {
-        if !store.outbox.isEmpty { syncNow() }
+        if !store.outbox.isEmpty || !store.filesDone.isEmpty { syncNow() }
     }
 
     /// The owner is typing a reply: the sender sees "typing" for a few seconds.
@@ -123,6 +123,33 @@ final class SyncEngine {
             }
         }
         await sendReplies(token: token)
+        await sendFilesDone(token: token)
+    }
+
+    // MARK: Files
+
+    /// Tells the server which files this Mac is finished with, so it can delete the blob early.
+    private func sendFilesDone(token: String) async {
+        var sent: [String] = []
+        for ref in store.filesDone.prefix(10) {
+            switch await api.filesDone(token: token, ref: ref) {
+            case .success: sent.append(ref)
+            case .failure(.unauthorized):
+                store.filesDoneSent(sent)
+                unauthorized(token)
+                return
+            case .failure: break
+            }
+        }
+        store.filesDoneSent(sent)
+    }
+
+    /// The sealed blob of a ping's files.
+    func downloadFiles(ref: String) async -> Result<DeviceAPI.Download, ApiError> {
+        guard let token = identity?.token else { return .failure(.unauthorized) }
+        let r = await api.downloadFiles(token: token, ref: ref)
+        if case .failure(.unauthorized) = r { unauthorized(token) }
+        return r
     }
 
     // MARK: Replies

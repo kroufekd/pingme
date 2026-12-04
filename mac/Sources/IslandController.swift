@@ -84,6 +84,8 @@ final class IslandController {
     private var heightSub: AnyCancellable?
     private var typingSub: AnyCancellable?
     private var peopleAt = Date.distantPast
+    /// Where the island goes back to once an agent's files went or were cancelled.
+    private var beforeOutgoing: IslandMode = .closed
     /// Something changed in the store: sync and refresh the menu bar.
     var onChange: (() -> Void)?
     /// "Try again" on a locked Keychain.
@@ -130,6 +132,7 @@ final class IslandController {
 
     func tick(now: Date = Date()) {
         place()
+        tickOutgoing(now)
         updateReplyDelivery()
         var changed = false
         let due = store.due(at: now)
@@ -292,7 +295,7 @@ final class IslandController {
         case .people: loadPeople()
         case .pair: model.pair = pairing.state
         case .compose: refreshPingable()
-        case .closed: break
+        case .outgoing, .closed: break
         }
         if model.shown == .people && mode != .people { forgetKey() }
         if model.shown != mode { model.hoverRow = nil }
@@ -380,6 +383,9 @@ final class IslandController {
             close()
         case .compose, .waiting, .people, .pair:
             closeTool()
+        case .outgoing:
+            // The safe way out: nothing leaves.
+            for row in model.outgoing where row.state == .counting { cancelOutgoing(row.id) }
         case .closed:
             break
         }
@@ -414,7 +420,12 @@ final class IslandController {
             if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.keychainaccess") {
                 NSWorkspace.shared.openApplication(at: url, configuration: .init())
             }
-        })
+        },
+        cancelOutgoing: { [weak self] ref in self?.cancelOutgoing(ref) },
+        saveFiles: { [weak self] id in self?.saveFiles(id, forAgent: false) },
+        filesToAgent: { [weak self] id in self?.saveFiles(id, forAgent: true) },
+        discardFiles: { [weak self] id in self?.discardFiles(id) },
+        showFiles: { [weak self] id in self?.showFiles(id) })
 
     /// The key came back after "Try again": the pair card has nothing left to say.
     func keyUnlocked() {
@@ -478,6 +489,145 @@ final class IslandController {
         if t.isAgentSession { done(id) } else { store.touch(id); onChange?() }
     }
 
+    // MARK: Files
+
+    /// An agent's files wait on the island for 10 seconds (Outgoing, the MCP side waits for the verdict).
+    /// Requests already on the island, so one is never shown twice.
+    private var outgoingSeen = Set<String>()
+
+    private func tickOutgoing(_ now: Date) {
+        let waiting = Outgoing.pending()
+        guard !waiting.isEmpty || !model.outgoing.isEmpty else { return }
+        let refs = Set(waiting.map(\.ref))
+        var rows = model.outgoing
+        var fresh = false
+        for item in waiting where !outgoingSeen.contains(item.ref) {
+            // A request older than the agent's wait for the card: its agent is gone (killed before it cleaned up).
+            if now.ms - item.at > (Outgoing.appWait + 2) * 1000 {
+                Outgoing.drop(item.ref)
+                continue
+            }
+            // Only while the person is at the Mac (unlocked, in use). Otherwise the agent hears nothing and sends nothing.
+            guard presence.active else { continue }
+            // From now on the 10 seconds run on both sides.
+            outgoingSeen.insert(item.ref)
+            Outgoing.markShown(item.ref)
+            rows.append(OutgoingRow(item: item, shownAt: now))
+            fresh = true
+        }
+        for i in rows.indices where rows[i].state == .counting && now.timeIntervalSince(rows[i].shownAt) >= Outgoing.window {
+            rows[i].state = .sending
+            rows[i].endedAt = now
+        }
+        // The agent removes its request the moment it decides. Still there well after the 10 seconds: it stopped.
+        for i in rows.indices where rows[i].state == .sending && refs.contains(rows[i].id)
+            && now.timeIntervalSince(rows[i].endedAt ?? now) >= 1.2 {
+            Outgoing.drop(rows[i].id)
+            rows[i].state = .stopped
+            rows[i].endedAt = now
+        }
+        rows.removeAll { r in
+            // The agent gave up (its session ended): nothing goes, nothing to say.
+            if r.state == .counting { return !refs.contains(r.id) }
+            return now.timeIntervalSince(r.endedAt ?? now) >= 1.6
+        }
+        outgoingSeen = outgoingSeen.filter { ref in refs.contains(ref) || rows.contains { $0.id == ref } }
+        if rows != model.outgoing { model.outgoing = rows }
+        if fresh {
+            if target != .outgoing {
+                beforeOutgoing = target
+                open(.outgoing, user: false)
+            }
+            playSound()
+            bump()
+        } else if rows.isEmpty, target == .outgoing {
+            leaveOutgoing()
+        }
+    }
+
+    private func leaveOutgoing() {
+        let back = beforeOutgoing
+        beforeOutgoing = .closed
+        switch back {
+        case .compose, .waiting, .people, .pair: open(back, user: false)
+        default: closeTool()
+        }
+    }
+
+    /// Cancel works until shortly before the agent's side decides, so "Cancelled" is never shown for files that went.
+    private func cancelOutgoing(_ ref: String) {
+        guard let i = model.outgoing.firstIndex(where: { $0.id == ref }), model.outgoing[i].state == .counting,
+              Date().timeIntervalSince(model.outgoing[i].shownAt) < Outgoing.window - 0.3 else { return }
+        Outgoing.cancel(ref)
+        model.outgoing[i].state = .cancelled
+        model.outgoing[i].endedAt = Date()
+    }
+
+    private func anyTask(_ id: String) -> TodoTask? { store.task(id) ?? store.done.first { $0.id == id } }
+
+    private func refreshCurrent(_ id: String) {
+        if model.current?.id == id, let t = store.task(id) { model.current = t }
+    }
+
+    /// Downloads, opens and writes the files to ~/Downloads/pingme. For the agent they also go in its inbox.
+    private func saveFiles(_ id: String, forAgent: Bool) {
+        guard let t = anyTask(id), let f = t.files, let ref = t.taskRef, f.readable, f.state == .new || f.state == .failed,
+              let key = f.key.flatMap({ try? Files.key(from: $0) }) else { return }
+        store.setFiles(id) { $0.state = .saving }
+        refreshCurrent(id)
+        let dir = FileSave.folder(sender: t.fromName, ref: ref, at: Date(ms: t.createdAt))
+        let entries = f.entries
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            var state: PingFiles.State = .failed
+            var saved: [URL] = []
+            switch await self.sync.downloadFiles(ref: ref) {
+            case .success(.gone):
+                state = .gone
+            case .success(.blob(let blob)):
+                let written = await Task.detached(priority: .userInitiated) { () -> [URL]? in
+                    guard let parts = try? Files.openBlob(key: key, blob: blob, ref: ref, entries: entries) else { return nil }
+                    return try? FileSave.write(parts, entries: entries, to: dir)
+                }.value
+                if let written {
+                    saved = written
+                    state = forAgent ? .agent : .saved
+                }
+            case .failure:
+                break
+            }
+            self.store.setFiles(id) {
+                $0.state = state
+                if !saved.isEmpty { $0.folder = dir.path }
+            }
+            if !saved.isEmpty {
+                self.store.queueFilesDone(ref)
+                if forAgent {
+                    AgentInbox.add(.init(ref: ref, from: t.fromName, text: t.title, files: saved.map(\.path), at: Date().ms))
+                } else {
+                    NSWorkspace.shared.activateFileViewerSelecting(saved)
+                }
+            }
+            self.refreshCurrent(id)
+            self.onChange?()
+        }
+    }
+
+    private func discardFiles(_ id: String) {
+        guard let t = anyTask(id), let f = t.files, f.state == .new || f.state == .failed else { return }
+        store.setFiles(id) { $0.state = .discarded }
+        if let ref = t.taskRef { store.queueFilesDone(ref) }
+        refreshCurrent(id)
+        onChange?()
+    }
+
+    private func showFiles(_ id: String) {
+        guard let folder = anyTask(id)?.files?.folder else { return }
+        let url = URL(fileURLWithPath: folder, isDirectory: true)
+        guard FileManager.default.fileExists(atPath: url.path) else { return }
+        NSWorkspace.shared.open(url)
+    }
+
     private func hovered() {
         guard target == .task, presence.active, let id = model.current?.id, store.task(id)?.seenAt == nil else { return }
         store.markSeen(id)
@@ -538,6 +688,7 @@ final class IslandController {
         case .rateLimited: return "That is 30 pings to \(name) this hour. Try again later."
         case .notContact: return "\(name) is not your contact any more."
         case .unstable: return "\(name)'s Macs keep changing. Try again in a minute."
+        case .noFileMac: return "\(name)'s pingme app is too old for files."
         case .seal: return "Could not encrypt it. Nothing was sent."
         case .api(.offline): return "No connection. Nothing was sent; try again."
         case .api(.unauthorized): return "This Mac is not connected any more. Connect it again."

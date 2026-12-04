@@ -1,0 +1,24 @@
+{
+  "_comment": "Test-only vectors for pingme files v1 (web/src/lib/files.ts and mac/Sources/Files.swift). Fixed key and nonces: never use them for real files. Regenerate only by hand: PINGME_EMIT_FILE_VECTORS=1 npx vitest run src/lib/files.test.ts",
+  "ref": "vectorRefVectorRef_-01",
+  "key": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=",
+  "blob": {
+    "nonce": "oKGio6Slpqeoqaqr",
+    "files": [
+      {
+        "name": "notes.txt",
+        "data": "aGVsbG8gcGluZ21lIGZpbGVzCg=="
+      },
+      {
+        "name": "Příloha ✓.md",
+        "data": "IyBzZWNvbmQK"
+      }
+    ],
+    "sealed": "oKGio6SlpqeoqaqrZM4UMyLGssTOaJ5x3JyUl/gt2ZxjGQXA27a/uxM8fxZDDyUVE2RpwKtLVFA="
+  },
+  "names": {
+    "nonce": "sLGys7S1tre4ubq7",
+    "json": "[{\"name\":\"notes.txt\",\"size\":19},{\"name\":\"Příloha ✓.md\",\"size\":9}]",
+    "sealed": "sLGys7S1tre4ubq7zAYDxpyF7KV5VPjp2y+gHlq4JoSnx06tNXsgUsU7tw1weafGWskh349XQJg/P4q9XNz7E/MqE0xWw4B414rTBI/diIQjdLsIqs7G7Hr8RUqiu1duQg=="
+  }
+}

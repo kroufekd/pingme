@@ -19,8 +19,18 @@ struct DeviceInfo: Codable, Equatable {
     var publicKey: String
     var name: String?
     var lastSeen: Double?
+    /// A Mac whose app takes files (docs/device-api.md, "Files").
+    var files: Bool?
 
     var isMac: Bool { kind == "mac" }
+    var takesFiles: Bool { isMac && files == true }
+}
+
+/// Files with an incoming ping: blob size, sealed names, this Mac's sealed file key (nil: not sealed for it).
+struct InboxFiles: Codable, Equatable {
+    var size: Int
+    var names: String
+    var envelope: SealedBox?
 }
 
 struct Contact: Decodable, Equatable {
@@ -117,15 +127,17 @@ struct InboxItem: Decodable, Equatable {
     var envelope: SealedBox?
     var text: String?
     var unencrypted: Bool
+    var files: InboxFiles?
 
     private enum K: String, CodingKey {
         case ref, fromUserId, fromName, fromAgent, toUserId, forAgent, urgency, dueAt, `repeat`, createdAt, envelope, text,
-             unencrypted
+             unencrypted, files
     }
 
     init(ref: String, fromUserId: String?, fromName: String, fromAgent: String?, toUserId: String, forAgent: Bool,
          urgency: String, dueAt: Double, repeat rule: String?, createdAt: Double, envelope: SealedBox?, text: String?,
-         unencrypted: Bool) {
+         unencrypted: Bool, files: InboxFiles? = nil) {
+        self.files = files
         self.ref = ref
         self.fromUserId = fromUserId
         self.fromName = fromName
@@ -156,6 +168,7 @@ struct InboxItem: Decodable, Equatable {
         envelope = try? c.decodeIfPresent(SealedBox.self, forKey: .envelope)
         text = try? c.decodeIfPresent(String.self, forKey: .text)
         unencrypted = (try? c.decodeIfPresent(Bool.self, forKey: .unencrypted)) ?? false
+        files = try? c.decodeIfPresent(InboxFiles.self, forKey: .files)
     }
 }
 
@@ -361,6 +374,8 @@ final class DeviceAPI: @unchecked Sendable {
         if !ack.isEmpty { body["ack"] = Array(ack.prefix(100)) }
         if !statuses.isEmpty { body["statuses"] = Array(statuses.prefix(100)) }
         if let typing { body["typing"] = typing }
+        // This app takes files: senders seal file keys for it from now on.
+        body["caps"] = ["files"]
         return await result("POST", "/device/sync", token: token, body: body).flatMap { r in
             guard let w = r.decode(SyncReplyWire.self) else { return .failure(.server(r.status, "bad-reply")) }
             return .success((w.now, (w.messages ?? []).compactMap(\.value)))
@@ -391,6 +406,15 @@ final class DeviceAPI: @unchecked Sendable {
         var fromAgent: String?
         var envelopes: [Seal.Envelope]
         var titleEnvelopes: [Seal.Envelope]
+        /// Uploaded under `ref` first (uploadFiles).
+        var files: FilesOut? = nil
+    }
+
+    /// Sealed names and the file key sealed to the recipient's Macs that take files and to your own devices.
+    struct FilesOut {
+        var names: String
+        var envelopes: [Seal.Envelope]
+        var titleEnvelopes: [Seal.Envelope]
     }
 
     /// Raw answer, so the caller can reseal on `stale-devices`.
@@ -398,9 +422,56 @@ final class DeviceAPI: @unchecked Sendable {
         func list(_ e: [Seal.Envelope]) -> [[String: String]] { e.map { ["deviceId": $0.deviceId, "enc": $0.enc, "ct": $0.ct] } }
         var body: [String: Any] = ["ref": p.ref, "to": p.to, "forAgent": p.forAgent, "urgency": p.urgency,
                                    "envelopes": list(p.envelopes), "titleEnvelopes": list(p.titleEnvelopes)]
+        if let f = p.files {
+            body["files"] = ["names": f.names, "envelopes": list(f.envelopes), "titleEnvelopes": list(f.titleEnvelopes)]
+        }
         if let a = p.fromAgent { body["fromAgent"] = a }
         if let d = p.dueAt { body["dueAt"] = d.rounded() }
         return try await call("POST", "/device/send", token: token, body: body)
+    }
+
+    // MARK: Files
+
+    /// POST /device/files?ref=: the sealed blob, before the ping that carries it.
+    func uploadFiles(token: String, ref: String, blob: Data) async -> Result<Void, ApiError> {
+        guard AgentSent.validRef(ref), let url = URL(string: base + "/device/files?ref=\(ref)") else { return .failure(.server(400, "bad-ref")) }
+        var req = URLRequest(url: url, timeoutInterval: 120)
+        req.httpMethod = "POST"
+        req.setValue("Device \(token)", forHTTPHeaderField: "Authorization")
+        req.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
+        do {
+            let (data, response) = try await session.upload(for: req, from: blob)
+            let r = ApiReply(status: (response as? HTTPURLResponse)?.statusCode ?? 0, data: data)
+            return (200..<300).contains(r.status) ? .success(()) : .failure(r.failure)
+        } catch {
+            return .failure(.offline)
+        }
+    }
+
+    enum Download: Equatable { case blob(Data), gone }
+
+    /// GET /device/files?ref=: the sealed blob. `gone`: not for this Mac, handled on another Mac, or expired.
+    func downloadFiles(token: String, ref: String) async -> Result<Download, ApiError> {
+        guard AgentSent.validRef(ref), let url = URL(string: base + "/device/files?ref=\(ref)") else { return .success(.gone) }
+        var req = URLRequest(url: url, timeoutInterval: 120)
+        req.setValue("Device \(token)", forHTTPHeaderField: "Authorization")
+        do {
+            let (data, response) = try await session.data(for: req)
+            let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+            if status == 200 { return .success(.blob(data)) }
+            if status == 404 { return .success(.gone) }
+            return .failure(ApiReply(status: status, data: data).failure)
+        } catch {
+            return .failure(.offline)
+        }
+    }
+
+    /// POST /device/files/done: saved or discarded here. 404 (already gone) counts as done.
+    func filesDone(token: String, ref: String) async -> Result<Void, ApiError> {
+        switch await result("POST", "/device/files/done", token: token, body: ["ref": ref]) {
+        case .success, .failure(.server(404, _)): return .success(())
+        case .failure(let e): return .failure(e)
+        }
     }
 
     func sent(token: String, refs: [String]?) async -> Result<(now: Double?, rows: [SentRow]), ApiError> {

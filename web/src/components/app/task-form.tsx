@@ -1,5 +1,7 @@
-import { useRef, useState } from 'react'
-import type { FormEvent, ReactNode, Ref } from 'react'
+import { useEffect, useRef, useState } from 'react'
+import type { ClipboardEvent, FormEvent, ReactNode, Ref } from 'react'
+import { stage } from '@/lib/attach'
+import { cleanName, formatSize } from '@/lib/files'
 import { agentPlaceholder, pingPlaceholder } from '@/lib/people'
 import { URGENCIES, urgencyOf } from '@/lib/tasks'
 import type { Urgency } from '@/lib/tasks'
@@ -14,7 +16,7 @@ import { useNudge } from './sign-in'
 export const MAX_TITLE = 200
 
 /** `to` is the recipient's userId; `forAgent` sends it to their agent instead. */
-export type NewTask = { title: string; urgency: Urgency; dueAt: number; to: string; forAgent: boolean }
+export type NewTask = { title: string; urgency: Urgency; dueAt: number; to: string; forAgent: boolean; files?: File[] }
 export type SendResult = { ok: true } | { ok: false; error: string }
 
 const NOTES: Record<string, string> = {
@@ -23,9 +25,22 @@ const NOTES: Record<string, string> = {
   'bad-time': "That time doesn't work.",
   'no-device': `${NO_APP}.`,
   'rate-limited': 'Too many pings. Try again in a moment.',
+  count: 'Up to 10 files in one ping.',
+  size: 'Files can be 10 MB together.',
+  folder: "Folders can't be sent. Zip it first.",
+  'files-read': "Couldn't read a file. Attach it again.",
+  'files-too-large': 'Files can be 10 MB together.',
+  'files-quota': "That's 50 MB of files today. Try again tomorrow.",
+  'files-auth': 'Sign in again to send files.',
+  'files-upload': "The files didn't upload. Try again.",
+  'no-file': "The files didn't upload. Try again.",
 }
 const FAILED = "Didn't send. Try again."
 export const NO_APP_FOR = (name: string) => `${name.split(' ')[0]} hasn't set up the Mac app yet, so pings can't reach them.`
+/** Their Mac app is older than files: the key would have nowhere to go. */
+export const NO_FILES_FOR = (name: string, self?: boolean) =>
+  self ? 'Your Mac app is too old for files. Update pingme first.' : `${name.split(' ')[0]}'s Mac app is too old for files.`
+const ATTACH = 'Attach files'
 const EMPTY = 'Write what you need.'
 const AGENT = 'Agent'
 const LATER = 'Send later'
@@ -71,6 +86,86 @@ export function TaskForm({
   const [empty, setEmpty] = useState(false)
   const { cls: nudgeCls, nudge } = useNudge()
   const { cls: laterNudgeCls, nudge: nudgeLater } = useNudge()
+  // Attached files: sealed on this device when the ping goes, never uploaded before.
+  const [files, setFiles] = useState<File[]>([])
+  const filesRef = useRef<File[]>([])
+  filesRef.current = files
+  const pickRef = useRef<HTMLInputElement>(null)
+  const [drag, setDrag] = useState(false)
+
+  function attach(incoming: File[], folder = false) {
+    if (incoming.length === 0) {
+      if (folder) setNote(NOTES.folder)
+      return
+    }
+    const r = stage(filesRef.current, incoming)
+    filesRef.current = r.files
+    setFiles(r.files)
+    setNote(r.error ? NOTES[r.error] : folder ? NOTES.folder : null)
+  }
+  const attachRef = useRef(attach)
+  attachRef.current = attach
+
+  // Files dropped anywhere on the page attach, while the form is the one on screen.
+  useEffect(() => {
+    if (!on) return
+    let depth = 0
+    const hasFiles = (e: DragEvent) => Array.from(e.dataTransfer?.types ?? []).includes('Files')
+    const enter = (e: DragEvent) => {
+      if (!hasFiles(e)) return
+      depth += 1
+      setDrag(true)
+    }
+    const over = (e: DragEvent) => {
+      if (!hasFiles(e)) return
+      e.preventDefault()
+      if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy'
+    }
+    const leave = (e: DragEvent) => {
+      if (!hasFiles(e)) return
+      depth = Math.max(0, depth - 1)
+      if (depth === 0) setDrag(false)
+    }
+    const drop = (e: DragEvent) => {
+      if (!hasFiles(e)) return
+      e.preventDefault()
+      depth = 0
+      setDrag(false)
+      const items = Array.from(e.dataTransfer?.items ?? [])
+      const folder = items.some((i) => i.webkitGetAsEntry?.()?.isDirectory)
+      const picked = items
+        .filter((i) => i.kind === 'file' && !i.webkitGetAsEntry?.()?.isDirectory)
+        .map((i) => i.getAsFile())
+        .filter((f): f is File => f !== null)
+      attachRef.current(items.length ? picked : Array.from(e.dataTransfer?.files ?? []), folder)
+    }
+    window.addEventListener('dragenter', enter)
+    window.addEventListener('dragover', over)
+    window.addEventListener('dragleave', leave)
+    window.addEventListener('drop', drop)
+    return () => {
+      window.removeEventListener('dragenter', enter)
+      window.removeEventListener('dragover', over)
+      window.removeEventListener('dragleave', leave)
+      window.removeEventListener('drop', drop)
+      setDrag(false)
+    }
+  }, [on])
+
+  function paste(e: ClipboardEvent<HTMLInputElement>) {
+    const pasted = Array.from(e.clipboardData?.files ?? [])
+    if (pasted.length === 0) return
+    e.preventDefault()
+    attach(pasted)
+  }
+
+  function unattach(f: File) {
+    const next = filesRef.current.filter((x) => x !== f)
+    filesRef.current = next
+    setFiles(next)
+    setNote(null)
+    titleRef.current?.focus()
+  }
 
   function toggleLater() {
     const picked = dateTime(day, time)
@@ -97,6 +192,11 @@ export function TaskForm({
       if (chosen) setNote(chosen.self ? NOTES['no-device'] : NO_APP_FOR(chosen.name))
       return
     }
+    if (files.length && !chosen.files) {
+      nudge()
+      setNote(NO_FILES_FOR(chosen.name, chosen.self))
+      return
+    }
     const now = Date.now()
     let dueAt = now
     // The agent gets it now, once.
@@ -108,8 +208,8 @@ export function TaskForm({
       }
       dueAt = when.at
     }
-    const task: NewTask = { title: text, urgency, dueAt, to: chosen.userId, forAgent }
-    const before = { title, urgency, later, day, time }
+    const task: NewTask = { title: text, urgency, dueAt, to: chosen.userId, forAgent, ...(files.length ? { files } : {}) }
+    const before = { title, urgency, later, day, time, files }
 
     // The row is in the sent list right away, the form is ready for the next one.
     setNote(null)
@@ -117,11 +217,13 @@ export function TaskForm({
     setTitle('')
     setUrgency('green')
     setLater(false)
+    filesRef.current = []
+    setFiles([])
     titleRef.current?.focus()
 
     const res = await onSend(task)
     if (res.ok) return
-    setNote(NOTES[res.error] ?? FAILED)
+    setNote(res.error === 'no-file-device' ? NO_FILES_FOR(chosen.name, chosen.self) : (NOTES[res.error] ?? FAILED))
     // Put it back, unless a new task is already being typed.
     if (titleRef.current && titleRef.current.value === '') {
       setTitle(before.title)
@@ -129,6 +231,10 @@ export function TaskForm({
       setLater(before.later)
       setDay(before.day)
       setTime(before.time)
+      if (filesRef.current.length === 0) {
+        filesRef.current = before.files
+        setFiles(before.files)
+      }
     }
   }
 
@@ -140,9 +246,14 @@ export function TaskForm({
   const laterBad = when && !when.ok ? NOTES[when.error] : null
   // A contact without the app is said right away, not after a send that cannot work.
   const noApp = blocked && chosen && !chosen.self ? NO_APP_FOR(chosen.name) : null
-  const shownNote = note ?? laterBad ?? noApp
+  // Files for someone whose Mac cannot take them: said as soon as both are true.
+  const noFiles = files.length && chosen && chosen.hasMac && !chosen.files ? NO_FILES_FOR(chosen.name, chosen.self) : null
+  const shownNote = note ?? laterBad ?? noApp ?? noFiles
   const left = charsLeft(title.length, MAX_TITLE)
-  const cls = ['ps', 'pf', urgencyOf(urgency).cls, on ? 'on' : '', title.trim() ? 'has' : '', empty || (note && !laterBad) ? 'bad' : ''].filter(Boolean).join(' ')
+  const cls = ['ps', 'pf', urgencyOf(urgency).cls, on ? 'on' : '', title.trim() ? 'has' : '', drag ? 'drag' : '', empty || (note && !laterBad) ? 'bad' : '']
+    .filter(Boolean)
+    .join(' ')
+  const total = files.reduce((n, f) => n + f.size, 0)
 
   return (
     <form ref={panelRef} className={cls} inert={!on} aria-hidden={!on || undefined} aria-label="New ping" onSubmit={submit} noValidate>
@@ -154,6 +265,24 @@ export function TaskForm({
         <span aria-hidden="true">{left ?? 0}</span>
         <span className="vh">{left === null ? '' : `${left} characters left`}</span>
       </span>
+      {/* Above the input, in the empty top of the screen: attaching moves nothing. */}
+      <ul className={files.length ? 'pf-files on' : 'pf-files'} aria-label={files.length ? `Attached: ${files.length} ${files.length === 1 ? 'file' : 'files'}, ${formatSize(total)}` : undefined}>
+        {files.map((f) => {
+          const name = cleanName(f.name)
+          return (
+            <li key={`${f.name}|${f.size}|${f.lastModified}`} className="fchip">
+              <Icon name="file" size={15} />
+              <span className="fchip-n" title={name}>
+                {name}
+              </span>
+              <span className="fchip-s">{formatSize(f.size)}</span>
+              <button type="button" className="fchip-x" aria-label={`Remove ${name}`} title="Remove" onClick={() => unattach(f)}>
+                <Icon name="x" size={14} />
+              </button>
+            </li>
+          )
+        })}
+      </ul>
       <label className="vh" htmlFor="u-title">{forAgent ? 'Message for the agent' : 'Ping'}</label>
       <div className={`line ${nudgeCls}`.trim()}>
         <input
@@ -162,7 +291,8 @@ export function TaskForm({
           id="u-title"
           name="title"
           type="text"
-          placeholder={forAgent ? agentPlaceholder(chosen?.name, chosen?.self) : pingPlaceholder(chosen?.name, chosen?.self)}
+          placeholder={drag ? 'Drop files to attach' : forAgent ? agentPlaceholder(chosen?.name, chosen?.self) : pingPlaceholder(chosen?.name, chosen?.self)}
+          onPaste={paste}
           autoComplete="off"
           enterKeyHint="send"
           maxLength={MAX_TITLE}
@@ -269,6 +399,27 @@ export function TaskForm({
         >
           <Icon name="clock" />
         </button>
+        <button
+          type="button"
+          className={files.length ? 'tool has-files' : 'tool'}
+          aria-label={files.length ? `${ATTACH}, ${files.length} attached` : ATTACH}
+          title={ATTACH}
+          onClick={() => pickRef.current?.click()}
+        >
+          <Icon name="file" />
+        </button>
+        <input
+          ref={pickRef}
+          className="vh"
+          type="file"
+          multiple
+          tabIndex={-1}
+          aria-hidden="true"
+          onChange={(e) => {
+            attach(Array.from(e.target.files ?? []))
+            e.target.value = ''
+          }}
+        />
         {aside}
       </div>
       <div className={['pf-later', laterOn ? 'on' : '', laterBad ? 'bad' : '', laterNudgeCls].filter(Boolean).join(' ')} id="u-later" inert={!laterOn} aria-hidden={!laterOn || undefined}>

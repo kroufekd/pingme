@@ -2,9 +2,10 @@ import type { HttpRouter } from "convex/server"
 import { internal } from "./_generated/api"
 import { httpAction } from "./_generated/server"
 import type { ActionCtx } from "./_generated/server"
+import type { Id } from "./_generated/dataModel"
 import { sha256Hex } from "./model"
-import { MAX_ENVELOPES, RE_ANY_REF, RE_TOKEN, inviteUrl, randomToken } from "./network"
-import type { DeviceStatus, EnvelopeIn, TaskState } from "./validators"
+import { MAX_BLOB, MAX_ENVELOPES, MIN_BLOB, MAX_NAMES_CT, RE_ANY_REF, RE_REF, RE_TOKEN, inviteUrl, randomToken } from "./network"
+import type { DeviceStatus, EnvelopeIn, FilesIn, TaskState } from "./validators"
 // The same HPKE code the web uses (pure JS X25519 and ChaCha20, WebCrypto HKDF).
 import { PAIR_INFO, pairTokenAad, sealWithInfo } from "../src/lib/seal"
 
@@ -33,6 +34,8 @@ const STATUS: Record<string, number> = {
   "not-found": 404,
   "ref-taken": 409,
   "no-device": 409,
+  "no-file": 409,
+  "no-file-device": 409,
   "stale-devices": 409,
   "pair-exists": 409,
   "too-large": 413,
@@ -115,6 +118,59 @@ function status(x: unknown): DeviceStatus | null {
   const until = num(o.snoozedUntil)
   if (state === "snoozed" && until !== undefined && until > 0) s.snoozedUntil = until
   return s
+}
+
+/** Files on /device/send: sealed names and two lists of sealed file keys. */
+function filesIn(x: unknown): FilesIn | undefined | null {
+  if (x === undefined || x === null) return undefined
+  if (typeof x !== "object" || Array.isArray(x)) return null
+  const o = x as Body
+  const names = str(o.names)
+  const env = envelopes(o.envelopes)
+  const title = envelopes(o.titleEnvelopes ?? [])
+  if (!names || names.length > MAX_NAMES_CT || !env || !title) return null
+  return { names, envelopes: env, titleEnvelopes: title }
+}
+
+const CORS = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Methods": "POST, OPTIONS",
+  "Access-Control-Allow-Headers": "Authorization, Content-Type",
+  "Access-Control-Max-Age": "86400",
+}
+
+function withCors(res: Response) {
+  for (const [k, v] of Object.entries(CORS)) res.headers.set(k, v)
+  return res
+}
+
+/**
+ * Stores one encrypted blob for `?ref=` and records it as the sender's files. Size and the daily
+ * quota are checked before the body is stored, the real size again after; a refused upload is deleted.
+ */
+async function storeUpload(ctx: ActionCtx, req: Request, who: { userId: Id<"users">; left: number }) {
+  const ref = new URL(req.url).searchParams.get("ref") ?? ""
+  if (!RE_REF.test(ref)) return failure({ error: "bad-ref" })
+  const declared = Number(req.headers.get("Content-Length") ?? "0")
+  if (!Number.isFinite(declared) || declared > MAX_BLOB) return failure({ error: "too-large" })
+  if (declared > who.left) return failure({ error: "rate-limited" })
+  const blob = await req.blob()
+  if (blob.size > MAX_BLOB) return failure({ error: "too-large" })
+  if (blob.size < MIN_BLOB) return bad()
+  if (blob.size > who.left) return failure({ error: "rate-limited" })
+  const storageId = await ctx.storage.store(blob)
+  let r: { ok: true; size: number } | { ok: false; error: string }
+  try {
+    r = await ctx.runMutation(internal.files.uploaded, { userId: who.userId, ref, storageId })
+  } catch (e) {
+    await ctx.storage.delete(storageId)
+    throw e
+  }
+  if (!r.ok) {
+    await ctx.storage.delete(storageId)
+    return failure(r)
+  }
+  return json({ ok: true, ref, size: r.size })
 }
 
 type Handler = (ctx: ActionCtx, req: Request, body: Body) => Promise<Response>
@@ -232,12 +288,14 @@ export function addDeviceRoutes(http: HttpRouter) {
       .map(status)
       .filter((s): s is DeviceStatus => s !== null)
     const typing = str(body.typing)
+    const caps = Array.isArray(body.caps) ? body.caps.slice(0, 20) : []
     return reply(
       await ctx.runMutation(internal.messages.deviceSync, {
         tokenHash: hash,
         ack,
         statuses,
         typing: typing && RE_ANY_REF.test(typing) ? typing : undefined,
+        ...(caps.includes("files") ? { files: true } : {}),
       }),
     )
   })
@@ -268,7 +326,8 @@ export function addDeviceRoutes(http: HttpRouter) {
     const dueAt = body.dueAt === undefined || body.dueAt === null ? undefined : num(body.dueAt)
     const repeat = body.repeat === undefined || body.repeat === null ? undefined : str(body.repeat)
     const fromAgent = body.fromAgent === undefined || body.fromAgent === null ? undefined : str(body.fromAgent)
-    if (!ref || !to || to.length > 64 || typeof forAgent !== "boolean" || !env || !title) return bad()
+    const files = filesIn(body.files)
+    if (!ref || !to || to.length > 64 || typeof forAgent !== "boolean" || !env || !title || files === null) return bad()
     if ((body.dueAt != null && dueAt === undefined) || (body.repeat != null && repeat === undefined)) return bad()
     if (body.fromAgent != null && (fromAgent === undefined || fromAgent.length > 200)) return bad()
     return reply(
@@ -283,6 +342,7 @@ export function addDeviceRoutes(http: HttpRouter) {
         fromAgent,
         envelopes: env,
         titleEnvelopes: title,
+        ...(files ? { files } : {}),
       }),
     )
   })
@@ -291,6 +351,54 @@ export function addDeviceRoutes(http: HttpRouter) {
     const list = body.refs === undefined ? undefined : refs(body.refs, 50)
     if (list === null) return bad()
     return reply(await ctx.runQuery(internal.messages.deviceSent, { tokenHash: hash, refs: list }))
+  })
+
+  // ---- Files (one encrypted blob per ping, docs/device-api.md "Files") ----
+
+  // Raw body, not JSON, so not through authed().
+  http.route({
+    path: "/device/files",
+    method: "POST",
+    handler: httpAction(async (ctx, req) => {
+      const hash = tokenHash(req)
+      if (!hash) return unauthorized()
+      const who = await ctx.runQuery(internal.files.deviceUploader, { tokenHash: hash })
+      return who ? await storeUpload(ctx, req, who) : unauthorized()
+    }),
+  })
+
+  http.route({
+    path: "/device/files",
+    method: "GET",
+    handler: httpAction(async (ctx, req) => {
+      const hash = tokenHash(req)
+      if (!hash) return unauthorized()
+      const ref = new URL(req.url).searchParams.get("ref") ?? ""
+      const r = await ctx.runQuery(internal.files.download, { tokenHash: hash, ref })
+      if (!r.ok) return failure(r)
+      const blob = await ctx.storage.get(r.storageId)
+      if (!blob) return failure({ error: "not-found" })
+      return new Response(blob, { status: 200, headers: { "Content-Type": "application/octet-stream", "Cache-Control": "no-store" } })
+    }),
+  })
+
+  authed(http, "POST", "/device/files/done", async (ctx, hash, body) => {
+    const ref = str(body.ref)
+    if (!ref || !RE_REF.test(ref)) return bad()
+    const r = await ctx.runMutation(internal.files.done, { tokenHash: hash, ref })
+    if (r === null) return unauthorized()
+    return r ? json({ ok: true }) : failure({ error: "not-found" })
+  })
+
+  // The web uploads with its Convex Auth token ("Authorization: Bearer <jwt>"), cross-origin.
+  http.route({ path: "/files", method: "OPTIONS", handler: httpAction(async () => new Response(null, { status: 204, headers: CORS })) })
+  http.route({
+    path: "/files",
+    method: "POST",
+    handler: httpAction(async (ctx, req) => {
+      const who = await ctx.runQuery(internal.files.webUploader, {})
+      return withCors(who ? await storeUpload(ctx, req, who) : unauthorized())
+    }),
   })
 
   // ---- Invites ----

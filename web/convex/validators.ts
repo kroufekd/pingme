@@ -109,8 +109,13 @@ export type EnvelopeIn = Infer<typeof envelopeIn>
 /** The caller's own envelope, without the device id. */
 export const sealed = v.object({ enc: v.string(), ct: v.string() })
 
-/** A device another client may encrypt to. */
-export const deviceInfo = v.object({ deviceId: v.string(), kind: deviceKind, publicKey: v.string() })
+/** A device another client may encrypt to. `files`: a Mac that takes files (it said so on /device/sync). */
+export const deviceInfo = v.object({
+  deviceId: v.string(),
+  kind: deviceKind,
+  publicKey: v.string(),
+  files: v.optional(v.boolean()),
+})
 export type DeviceInfo = Infer<typeof deviceInfo>
 
 /** One of the caller's own devices. */
@@ -121,6 +126,7 @@ export const myDevice = v.object({
   name: v.string(),
   createdAt: v.number(),
   lastSeen: v.number(),
+  files: v.optional(v.boolean()),
 })
 
 export const contactInfo = v.object({
@@ -149,6 +155,8 @@ export const inboxItem = v.object({
   envelope: v.union(sealed, v.null()),
   text: v.union(v.string(), v.null()),
   unencrypted: v.boolean(),
+  /** Files with the ping: blob size, the sealed list of names and this Mac's sealed file key. */
+  files: v.optional(v.object({ size: v.number(), names: v.string(), envelope: v.union(sealed, v.null()) })),
 })
 export type InboxItem = Infer<typeof inboxItem>
 
@@ -173,8 +181,14 @@ export const sentRow = v.object({
   title: v.union(sealed, v.null()),
   reply: v.union(sealed, v.null()),
   replyAt: v.union(v.number(), v.null()),
+  /** Files sent with the ping: blob size, sealed names, this device's sealed file key. */
+  files: v.optional(v.object({ size: v.number(), names: v.string(), key: v.union(sealed, v.null()) })),
 })
 export type SentRow = Infer<typeof sentRow>
+
+/** Files sent with a ping, as a client sends them: sealed names and one sealed file key per device. */
+export const filesIn = v.object({ names: v.string(), envelopes: v.array(envelopeIn), titleEnvelopes: v.array(envelopeIn) })
+export type FilesIn = Infer<typeof filesIn>
 
 /** One status change from a recipient device. Replies go through /device/reply. */
 export const deviceStatus = v.object({

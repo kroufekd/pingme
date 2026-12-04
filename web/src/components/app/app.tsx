@@ -177,10 +177,25 @@ export function App({ view = 'home' }: { view?: 'home' | 'pair' }) {
   const meView = contacts?.status === 'member' ? contacts.me : null
   const people: Person[] | null = useMemo(() => {
     if (!contactList || !meView) return null
-    const list: Person[] = contactList.map((c) => ({ userId: c.userId, name: c.name, hasMac: c.hasMac, online: isOnline(c.macLastSeen, now) }))
+    const list: Person[] = contactList.map((c) => ({
+      userId: c.userId,
+      name: c.name,
+      hasMac: c.hasMac,
+      online: isOnline(c.macLastSeen, now),
+      files: c.devices.some((d) => d.kind === 'mac' && d.files === true),
+    }))
     // You, last: a ping to yourself (or your agent) lands on your own Mac. Only with a Mac to land on.
     const macs = meView.devices.filter((d) => d.kind === 'mac')
-    if (macs.length) list.push({ userId: meView.userId, name: ME, self: true, hasMac: true, online: isOnline(Math.max(...macs.map((d) => d.lastSeen)), now) })
+    if (macs.length) {
+      list.push({
+        userId: meView.userId,
+        name: ME,
+        self: true,
+        hasMac: true,
+        online: isOnline(Math.max(...macs.map((d) => d.lastSeen)), now),
+        files: macs.some((d) => d.files === true),
+      })
+    }
     return list
   }, [contactList, meView, now])
 

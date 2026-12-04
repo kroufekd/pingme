@@ -3,7 +3,8 @@ import { initials } from '@/lib/people'
 import { Icon } from './icon'
 
 /** A contact as the form needs it. `online` is derived from macLastSeen on the page's own timer. */
-export type Person = { userId: string; name: string; hasMac: boolean; online: boolean; self?: boolean }
+/** `files`: a Mac of theirs takes files (an older app shows the text alone). */
+export type Person = { userId: string; name: string; hasMac: boolean; online: boolean; self?: boolean; files?: boolean }
 
 /** You, in the list of people: a ping to yourself lands on your own Mac. */
 export const ME = 'Me'

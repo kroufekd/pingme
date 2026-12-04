@@ -20,6 +20,9 @@ enum SnapshotState: String, CaseIterable {
     case peopleDetail = "people-detail", peopleInvited = "people-invited", peopleEmpty = "people-empty"
     case pair, pairing, pairFailed = "pair-failed", pairDone = "pair-done", keyLocked = "key-locked", keyStuck = "key-stuck"
     case taskUnreadable = "task-unreadable", taskPlain = "task-plain", taskHidden = "task-hidden"
+    // Files.
+    case outgoing, outgoingCancelled = "outgoing-cancelled", taskFiles = "task-files", taskFilesSaved = "task-files-saved"
+    case taskFilesUnreadable = "task-files-unreadable", outgoingMany = "outgoing-many", outgoingStopped = "outgoing-stopped"
 
     /// Height of the desktop slice, as in the design (`--h`).
     var deskHeight: CGFloat {
@@ -32,6 +35,9 @@ enum SnapshotState: String, CaseIterable {
         case .peopleEmpty, .pair, .pairing, .pairFailed, .pairDone, .keyLocked, .keyStuck: return 150
         case .agentTriage: return 270
         case .agentDone, .agentReply: return 210
+        case .outgoing, .outgoingCancelled, .taskFiles, .outgoingStopped: return 300
+        case .outgoingMany: return 560
+        case .taskFilesSaved, .taskFilesUnreadable: return 240
         default: return 180
         }
     }
@@ -112,6 +118,45 @@ private func fill(_ model: IslandModel, state: SnapshotState, now: Date) {
         model.mode = .task
         model.shown = .task
         model.hover = true
+        model.current = t
+    case .outgoing, .outgoingCancelled:
+        model.mode = .outgoing
+        model.shown = .outgoing
+        let item = Outgoing.Item(ref: "snapshotRefSnapshot01", to: "Kuba", agent: "Claude Code", entries: [
+            .init(name: "pricing-v3-final.pdf", size: 3_412_000), .init(name: "screenshots.zip", size: 5_830_000),
+            .init(name: "notes.md", size: 4_200),
+        ], at: now.ms, text: "Here are the pricing drafts and screenshots from the review")
+        model.outgoing = [OutgoingRow(item: item, shownAt: now.addingTimeInterval(-3.4),
+                                      state: state == .outgoing ? .counting : .cancelled, endedAt: state == .outgoing ? nil : now)]
+    case .outgoingStopped:
+        model.mode = .outgoing
+        model.shown = .outgoing
+        let item = Outgoing.Item(ref: "snapshotRefSnapshot01", to: "Kuba", agent: "Claude Code",
+                                 entries: [.init(name: "notes.md", size: 4_200)], at: now.ms, text: "The notes from today")
+        model.outgoing = [OutgoingRow(item: item, shownAt: now.addingTimeInterval(-12), state: .stopped, endedAt: now)]
+    case .outgoingMany:
+        model.mode = .outgoing
+        model.shown = .outgoing
+        model.outgoing = (0..<5).map { i in
+            let item = Outgoing.Item(ref: "snapshotRefSnapshot0\(i)", to: ["Kuba", "Viki", "Petr", "Jana", "Ota"][i],
+                                     agent: i % 2 == 0 ? "Claude Code" : "Codex",
+                                     entries: [.init(name: "report-\(i + 1).pdf", size: 120_000 * (i + 1))], at: now.ms)
+            return OutgoingRow(item: item, shownAt: now.addingTimeInterval(-2 - Double(i)))
+        }
+    case .taskFiles, .taskFilesSaved, .taskFilesUnreadable:
+        var t = sample("Contract draft and the photos from Saturday", from: "Kuba", kind: .person, urgency: .orange, showAt: now)
+        t.fromUserId = "u-kuba"
+        let entries: [Files.Entry] = [.init(name: "contract-draft-v2.pdf", size: 812_000), .init(name: "IMG_2041.HEIC", size: 2_604_000)]
+        switch state {
+        case .taskFilesSaved:
+            t.files = PingFiles(size: 3_416_028, entries: entries, key: "k", state: .saved, folder: "/tmp")
+        case .taskFilesUnreadable:
+            t.files = PingFiles(size: 3_416_028, entries: [], key: nil)
+        default:
+            t.files = PingFiles(size: 3_416_028, entries: entries, key: "k")
+        }
+        model.mode = .task
+        model.shown = .task
         model.current = t
     case .taskGreen, .taskOrange, .taskRed, .taskAgent, .taskHover, .replyOpen, .replyTyping, .replySent, .taskOwnerHover,
          .taskUnreadable, .taskPlain, .taskHidden:

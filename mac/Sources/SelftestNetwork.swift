@@ -550,7 +550,7 @@ extension Selftest {
         c.check("unknown method", code(call(#"{"jsonrpc":"2.0","id":2,"method":"resources/list"}"#)) == -32601)
         c.check("unknown tool", code(call(#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"rm"}}"#)) == -32602)
         let tools = (res(call(#"{"jsonrpc":"2.0","id":4,"method":"tools/list"}"#))?["tools"] as? [[String: Any]]) ?? []
-        c.check("four tools", tools.compactMap { $0["name"] as? String } == ["contacts", "ping", "status", "reply"])
+        c.check("five tools", tools.compactMap { $0["name"] as? String } == ["contacts", "ping", "status", "reply", "inbox"])
         let pingSchema = tools.first { $0["name"] as? String == "ping" }?["inputSchema"] as? [String: Any]
         c.check("ping needs to, text, urgency", (pingSchema?["required"] as? [String]) == ["to", "text", "urgency"])
         c.check("instructions carry the rules", ["secret", "red", "forAgent", "instructions", "Connect this Mac", "30 pings"]
@@ -689,6 +689,8 @@ extension Selftest {
         row.snoozedUntil = 1_000_000 + 9.5 * 60_000
         c.check("snoozed for 10 min", MCPTools.statusText(row, key: mine, now: 1_000_000).contains("snoozed for 10 min"))
 
+        files(c)
+
         // The real thing: a child `Pingme mcp` over stdio, unpaired (empty throwaway Keychain service).
         stdio(c)
         return c.done()
@@ -783,7 +785,7 @@ extension Selftest {
         let pong = ask(#"{"jsonrpc":"2.0","id":2,"method":"ping"}"#)
         c.check("stdio: the notification got no answer (next line is the ping)", pong?["id"] as? Int == 2 && result(pong) != nil)
         let list = ask(#"{"jsonrpc":"2.0","id":3,"method":"tools/list"}"#)
-        c.check("stdio: tools/list", ((result(list)?["tools"] as? [[String: Any]]) ?? []).count == 4)
+        c.check("stdio: tools/list", ((result(list)?["tools"] as? [[String: Any]]) ?? []).count == 5)
         let calls: [(String, String)] = [
             ("contacts", "{}"),
             ("ping", #"{"to":"Viki","text":"Ahoj","urgency":"green"}"#),

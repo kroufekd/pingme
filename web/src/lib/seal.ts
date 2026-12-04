@@ -16,7 +16,8 @@ import { Chacha20Poly1305 } from "@hpke/chacha20poly1305"
 
 export const INFO = "pingme v1"
 
-export type Kind = "title" | "reply"
+/** title: the ping text. reply: the reply. files: the key of the ping's files (lib/files.ts). */
+export type Kind = "title" | "reply" | "files"
 /** Output of seal(), base64. */
 export type Sealed = { enc: string; ct: string }
 /** One sealed copy per target device. */
@@ -130,7 +131,7 @@ export async function sealEnvelopes(
  * so the server cannot move a sealed text to another task or person.
  */
 export function aadFor(p: { kind: Kind; ref: string; from: string; to: string }): Uint8Array {
-  if (p.kind !== "title" && p.kind !== "reply") throw new SealError("kind must be title or reply")
+  if (p.kind !== "title" && p.kind !== "reply" && p.kind !== "files") throw new SealError("kind must be title, reply or files")
   for (const [name, v] of [["ref", p.ref], ["from", p.from], ["to", p.to]] as const) {
     // "|" is the separator, so a field containing it could forge another field's boundary.
     if (typeof v !== "string" || v.length === 0 || v.includes("|")) throw new SealError(`bad ${name}`)

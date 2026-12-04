@@ -17,7 +17,19 @@ import {
   statusExpiry,
   undelivered,
 } from "./model"
-import type { ContactInfo, DeviceInfo, DeviceKind, DeviceStatus, EnvelopeIn, InboxItem, Repeat, SentRow, TaskState, Urgency } from "./validators"
+import type {
+  ContactInfo,
+  DeviceInfo,
+  DeviceKind,
+  DeviceStatus,
+  EnvelopeIn,
+  FilesIn,
+  InboxItem,
+  Repeat,
+  SentRow,
+  TaskState,
+  Urgency,
+} from "./validators"
 
 // Shared rules of the network: members, devices, contacts, envelopes, sends.
 // The server only relays ciphertext. It checks who may talk to whom and which devices a
@@ -40,6 +52,17 @@ export const MAX_ENVELOPES = 2 * MAX_DEVICES
 export const MAX_CT = 1088
 export const MIN_CT = 24
 export const MAX_AGENT = 40
+/** Files of one ping: 10 MB of plaintext, sealed as one blob (12 byte nonce and 16 byte tag on top). */
+export const MAX_FILE_BYTES = 10 * 1024 * 1024
+export const MAX_BLOB = MAX_FILE_BYTES + 28
+/** Nonce and tag alone: the files are all empty. */
+export const MIN_BLOB = 28
+/** Base64 of the sealed list of file names (at most 10 names, the clients cap each at 120 characters). */
+export const MAX_NAMES_CT = 8192
+/** Bytes of files one person may upload in a day. */
+export const FILE_DAY_BYTES = 50 * 1024 * 1024
+/** An upload the ping never claimed is deleted after this. */
+export const BLOB_PENDING_TTL = HOUR
 export const DEFAULT_WEB_URL = "https://pingme.macaly.app"
 /** Name of the pairing start bucket in rateLimits. */
 export const PAIR_GUARD = "pairGuard"
@@ -67,6 +90,11 @@ const REPEATS = new Set(["daily", "weekdays", "weekly", "biweekly", "monthly"])
 
 export type Fail<E extends string> = { ok: false; error: E }
 const fail = <E extends string>(error: E): Fail<E> => ({ ok: false, error })
+
+/** The sealed list of file names: base64 of nonce, ciphertext and tag. */
+export function isSealedNames(s: string) {
+  return typeof s === "string" && s.length >= 64 && s.length <= MAX_NAMES_CT && s.length % 4 === 0 && /^[A-Za-z0-9+/]+={0,2}$/.test(s)
+}
 
 export function isCiphertext(s: string) {
   return s.length >= MIN_CT && s.length <= MAX_CT && s.length % 4 === 0 && /^[A-Za-z0-9+/]+={0,2}$/.test(s)
@@ -199,6 +227,23 @@ export async function removeMember(ctx: MutationCtx, userId: Id<"users">, now: n
   for (const m of await ctx.db.query("messages").withIndex("by_toUserId", (q) => q.eq("toUserId", userId)).take(1000)) {
     await ctx.db.delete(m._id)
   }
+  // Their files, sent or only uploaded, and files sent to them.
+  for (const b of await ctx.db.query("blobs").withIndex("by_ownerId", (q) => q.eq("ownerId", userId)).take(500)) {
+    await dropBlob(ctx, b)
+  }
+  for (const b of await ctx.db.query("blobs").withIndex("by_toUserId", (q) => q.eq("toUserId", userId)).take(500)) {
+    await dropBlob(ctx, b)
+  }
+}
+
+/** Deletes the stored ciphertext and its row. */
+export async function dropBlob(ctx: MutationCtx, b: Doc<"blobs">) {
+  try {
+    await ctx.storage.delete(b.storageId)
+  } catch {
+    // Already gone from storage: the row still goes.
+  }
+  await ctx.db.delete(b._id)
 }
 
 /** Drops an email from the code allowlist unless a member uses it. */
@@ -271,7 +316,7 @@ export async function activeDevices(ctx: QueryCtx, userId: Id<"users">, kind?: D
 }
 
 export function deviceInfo(d: Doc<"devices">): DeviceInfo {
-  return { deviceId: d._id as string, kind: d.kind, publicKey: d.publicKey }
+  return { deviceId: d._id as string, kind: d.kind, publicKey: d.publicKey, ...(d.files ? { files: true } : {}) }
 }
 
 /** Revokes the least recently seen devices of a kind so one more fits under MAX_DEVICES. */
@@ -320,7 +365,36 @@ export async function hitLimit(ctx: MutationCtx, key: string, limit: number, win
   return true
 }
 
+/** Adds `bytes` to a fixed window that holds at most `limit` bytes. False (nothing written) when they do not fit. */
+export async function takeBytes(ctx: MutationCtx, key: string, bytes: number, limit: number, windowMs: number, now: number) {
+  const row = await ctx.db
+    .query("rateLimits")
+    .withIndex("by_key", (q) => q.eq("key", key))
+    .first()
+  const used = row && row.expiresAt > now ? row.count : 0
+  if (used + bytes > limit) return false
+  if (!row) await ctx.db.insert("rateLimits", { key, count: bytes, windowStart: now, expiresAt: now + windowMs })
+  else if (row.expiresAt <= now) await ctx.db.patch(row._id, { count: bytes, windowStart: now, expiresAt: now + windowMs })
+  else await ctx.db.patch(row._id, { count: row.count + bytes })
+  return true
+}
+
+/** Bytes still free in that window. */
+export async function bytesLeft(ctx: QueryCtx, key: string, limit: number, now: number) {
+  const row = await ctx.db
+    .query("rateLimits")
+    .withIndex("by_key", (q) => q.eq("key", key))
+    .first()
+  return Math.max(0, limit - (row && row.expiresAt > now ? row.count : 0))
+}
+
 // ---- Envelopes ----
+
+/** One device's copy from a list of envelopes, without the device id. */
+function sealedFor(list: { deviceId: Id<"devices"> | string; enc: string; ct: string }[], deviceId: string | null) {
+  const e = deviceId ? list.find((x) => x.deviceId === deviceId) : undefined
+  return e ? { enc: e.enc, ct: e.ct } : null
+}
 
 type CheckedEnvelope = { deviceId: Id<"devices">; enc: string; ct: string }
 
@@ -350,6 +424,8 @@ export type SendInput = {
   fromAgent?: string
   envelopes: EnvelopeIn[]
   titleEnvelopes: EnvelopeIn[]
+  /** Files uploaded under this ref first (POST /device/files or /files). */
+  files?: FilesIn
 }
 
 export type SendError =
@@ -364,6 +440,8 @@ export type SendError =
   | "no-device"
   | "stale-devices"
   | "rate-limited"
+  | "no-file"
+  | "no-file-device"
 
 export type SendResult =
   | { ok: true; ref: string }
@@ -425,8 +503,25 @@ export async function sendCore(
   const want = new Set(macs.map((d) => d._id as string))
   const own = new Set(mine.map((d) => d._id as string))
   const exact = envelopes.length === want.size && envelopes.every((e) => want.has(e.deviceId))
-  if (!exact || !titleEnvelopes.every((e) => own.has(e.deviceId))) {
-    return { ok: false, error: "stale-devices", devices: macs.map(deviceInfo), myDevices: mine.map(deviceInfo) }
+  const stale = { ok: false as const, error: "stale-devices" as const, devices: macs.map(deviceInfo), myDevices: mine.map(deviceInfo) }
+  if (!exact || !titleEnvelopes.every((e) => own.has(e.deviceId))) return stale
+
+  // Files: the blob uploaded under this ref, its key sealed to exactly the recipient's Macs that take
+  // files (an older Mac would drop them) and to some of the sender's own devices.
+  let files: { blob: Doc<"blobs">; takers: Id<"devices">[]; names: string; keys: CheckedEnvelope[]; own: CheckedEnvelope[] } | null = null
+  if (input.files) {
+    const keys = parseEnvelopes(ctx, input.files.envelopes, MAX_DEVICES)
+    const ownKeys = parseEnvelopes(ctx, input.files.titleEnvelopes)
+    if (!isSealedNames(input.files.names) || !keys || !ownKeys) return fail("bad-envelope")
+    const blob = await pendingBlob(ctx, fromUserId, ref)
+    if (!blob) return fail("no-file")
+    const takers = macs.filter((d) => d.files === true).map((d) => d._id)
+    if (!takers.length) return fail("no-file-device")
+    const wantKeys = new Set(takers as string[])
+    if (keys.length !== wantKeys.size || !keys.every((e) => wantKeys.has(e.deviceId)) || !ownKeys.every((e) => own.has(e.deviceId))) {
+      return stale
+    }
+    files = { blob, takers, names: input.files.names, keys, own: ownKeys }
   }
 
   if (!(await hitLimit(ctx, `send:${fromUserId}:${toUserId}`, SEND_LIMIT, HOUR, now))) return fail("rate-limited")
@@ -446,7 +541,16 @@ export async function sendCore(
     expiresAt: Math.max(now, dueAt) + MESSAGE_TTL,
     envelopes,
     deliveredTo: [],
+    ...(files ? { files: { size: files.blob.size, names: files.names, envelopes: files.keys } } : {}),
   })
+  if (files) {
+    await ctx.db.patch(files.blob._id, {
+      toUserId,
+      targets: files.takers,
+      doneBy: [],
+      expiresAt: Math.max(now, dueAt) + MESSAGE_TTL,
+    })
+  }
   await ctx.db.insert("taskStatus", {
     fromUserId,
     toUserId,
@@ -460,8 +564,18 @@ export async function sendCore(
     dueAt,
     createdAt: now,
     titleEnvelopes,
+    ...(files ? { files: { size: files.blob.size, names: files.names, envelopes: files.own } } : {}),
   })
   return { ok: true, ref }
+}
+
+/** The sender's upload under `ref` that no ping claimed yet. */
+export async function pendingBlob(ctx: QueryCtx, ownerId: Id<"users">, ref: string) {
+  const rows = await ctx.db
+    .query("blobs")
+    .withIndex("by_ref", (q) => q.eq("ref", ref))
+    .take(5)
+  return rows.find((b) => b.ownerId === ownerId && b.targets === undefined) ?? null
 }
 
 /**
@@ -561,6 +675,7 @@ export async function inboxFor(ctx: QueryCtx, device: Doc<"devices">): Promise<I
       envelope: env ? { enc: env.enc, ct: env.ct } : null,
       text: m.unencrypted ? (m.text ?? "") : null,
       unencrypted: m.unencrypted === true,
+      ...(m.files ? { files: { size: m.files.size, names: m.files.names, envelope: sealedFor(m.files.envelopes, device._id) } } : {}),
     })
     if (out.length >= 50) break
   }
@@ -737,6 +852,7 @@ export async function sentRows(
       title: title ? { enc: title.enc, ct: title.ct } : null,
       reply: reply ? { enc: reply.enc, ct: reply.ct } : null,
       replyAt: st.replyAt ?? null,
+      ...(st.files ? { files: { size: st.files.size, names: st.files.names, key: sealedFor(st.files.envelopes, deviceId) } } : {}),
     })
     if (out.length >= 50) break
   }
@@ -778,6 +894,7 @@ export async function contactsView(ctx: QueryCtx, user: Doc<"users">, now: numbe
         name: d.name,
         createdAt: d.createdAt,
         lastSeen: d.lastSeen,
+        ...(d.files ? { files: true } : {}),
       })),
     },
     contacts,
