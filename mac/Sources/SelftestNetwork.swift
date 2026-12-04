@@ -690,6 +690,7 @@ extension Selftest {
         c.check("snoozed for 10 min", MCPTools.statusText(row, key: mine, now: 1_000_000).contains("snoozed for 10 min"))
 
         files(c)
+        claudeSessions(c)
 
         // The real thing: a child `Pingme mcp` over stdio, unpaired (empty throwaway Keychain service).
         stdio(c)

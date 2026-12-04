@@ -7,6 +7,7 @@ End-to-end encrypted and open source. Pretty Good Privacy, for you, me and our a
 - **People** ping you from the web. The ping drops into the island with its urgency (Can wait, Soon, Now) and you reply right there.
 - **Agents** (Claude Code, Codex, Cursor) ping you or your contacts through a local MCP server and read the reply when it comes.
 - **Sessions** (optional): when a Claude Code session finishes while you are away and waits on you (a question, an approval, a login), the island says what it needs, and you can answer the session from the island. A session that only reports stays quiet.
+- **Sessions beside the notch**: on the left, how many sessions in the Claude app are working right now; on the right, what waits on you (pings, and sessions that finished since you last opened them). Hover for the words, click for the list in two groups; a session in the list opens in Claude. pingme reads this from the Claude app's own records on your Mac; none of it leaves the Mac.
 
 Hosted instance: [pingme.macaly.app](https://pingme.macaly.app). It is invite only: ask someone who is in for a link.
 

@@ -7,6 +7,7 @@ import SwiftUI
 
 enum SnapshotState: String, CaseIterable {
     case idle, idleHover = "idle-hover", idleWaiting = "idle-waiting", idleWaitingHover = "idle-waiting-hover"
+    case idleSessions = "idle-sessions", idleSessionsHover = "idle-sessions-hover", waitingSessions = "waiting-sessions"
     case taskGreen = "task-green", taskOrange = "task-orange", taskRed = "task-red", taskAgent = "task-agent"
     case taskHover = "task-hover"
     case replyOpen = "reply-open", replyTyping = "reply-typing", replySent = "reply-sent"
@@ -27,7 +28,8 @@ enum SnapshotState: String, CaseIterable {
     /// Height of the desktop slice, as in the design (`--h`).
     var deskHeight: CGFloat {
         switch self {
-        case .idle, .idleHover, .idleWaiting, .idleWaitingHover: return 120
+        case .idle, .idleHover, .idleWaiting, .idleWaitingHover, .idleSessions, .idleSessionsHover: return 120
+        case .waitingSessions: return 380
         case .replyOpen, .replyTyping, .replySent, .newLater, .newTo, .newSent: return 210
         case .waiting, .waitingHover: return 230
         case .people, .peopleHover, .peopleAdd, .peopleInvited: return 260
@@ -51,7 +53,7 @@ enum SnapshotState: String, CaseIterable {
 
     var menuRight: [String] {
         switch self {
-        case .idle, .idleHover, .idleWaiting, .idleWaitingHover: return ["Mon 16 Nov", "14:04"]
+        case .idle, .idleHover, .idleWaiting, .idleWaitingHover, .idleSessions, .idleSessionsHover: return ["Mon 16 Nov", "14:04"]
         default: return ["14:04"]
         }
     }
@@ -93,6 +95,33 @@ private func fill(_ model: IslandModel, state: SnapshotState, now: Date) {
         model.earsCount = [.idleWaiting, .idleWaitingHover].contains(state) ? 2 : 0
         model.earsUrgency = .orange
         model.peek = [.idleHover, .idleWaitingHover].contains(state)
+    case .idleSessions, .idleSessionsHover, .waitingSessions:
+        func session(_ n: Int, _ title: String, _ state: ClaudeSession.State, _ ago: TimeInterval) -> ClaudeSession {
+            ClaudeSession(id: "local_snapshot\(n)", cli: nil, title: title, state: state, at: now.addingTimeInterval(-ago))
+        }
+        model.sessionsWorking = [
+            session(1, "Checkout fix · running tests", .working, 720),
+            session(2, "Pricing page · QA on preview", .working, 240),
+            session(3, "Weekly standup notes", .working, 50),
+        ]
+        model.sessionsWaiting = [
+            session(4, "Email preferences · waits on approval", .asks, 300),
+            session(5, "Search Console morning check", .done, 2400),
+        ]
+        model.earsCount = 2
+        model.earsUrgency = .green
+        if state == .waitingSessions {
+            model.mode = .waiting
+            model.shown = .waiting
+            model.waitingRows = [
+                viki,
+                sample("Call the plumber", from: "", kind: .owner, urgency: .green, showAt: at(days: 1, 9, 30)),
+            ]
+        } else {
+            model.mode = .closed
+            model.shown = .compose
+            model.peek = state == .idleSessionsHover
+        }
     case .agentDone, .agentReply:
         var t = sample("PR #482 is done and the preview is building. Sign in on the panel with Google, then I'll run QA.", from: "macaly",
                        kind: .owner, urgency: .green, showAt: now)

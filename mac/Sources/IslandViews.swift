@@ -30,11 +30,23 @@ struct IslandMetrics: Equatable {
     /// The strip beside the notch, and the top padding of every open state.
     var bar: CGFloat { hasNotch ? topHeight : 32 }
 
-    /// Closed: just the notch, wider with a dot and a count, wider still on hover. Nil: nothing to show.
-    func closedSize(count: Int, peek: Bool) -> CGSize? {
-        if !hasNotch && count == 0 { return nil }
-        let extra: CGFloat = count > 0 ? (peek ? 168 : 60) : (peek ? 76 : 0)
-        return CGSize(width: (hasNotch ? notchWidth : 0) + extra, height: bar + (peek ? kPeekSwell : 0))
+    /// Closed: just the notch, wider with the two groups (sessions working, things waiting on the owner),
+    /// wider still on hover. The sides stay even, so the notch stays in the middle. Nil: nothing to show.
+    func closedSize(waiting: Int, working: Int, peek: Bool) -> CGSize? {
+        if !hasNotch && waiting == 0 && working == 0 { return nil }
+        func digits(_ n: Int) -> CGFloat { n >= 10 ? 8 : 0 }
+        let side: CGFloat
+        if peek {
+            if working > 0 {
+                side = max(108 + digits(working), 38 + (waiting > 0 ? 106 + digits(waiting) : 0))
+            } else {
+                // No session working: what waits sits on the left, as it always did.
+                side = waiting > 0 ? 84 + digits(waiting) : 38
+            }
+        } else {
+            side = waiting > 0 || working > 0 ? 42 + digits(max(waiting, working)) : 0
+        }
+        return CGSize(width: (hasNotch ? notchWidth : 0) + 2 * side, height: bar + (peek ? kPeekSwell : 0))
     }
 }
 
@@ -103,6 +115,18 @@ final class IslandModel: ObservableObject {
     // Idle
     @Published var earsCount = 0
     @Published var earsUrgency: Urgency = .green
+    // Claude sessions: working now, and finished since the owner last looked.
+    @Published var sessionsWorking: [ClaudeSession] = []
+    @Published var sessionsWaiting: [ClaudeSession] = []
+    /// Everything that waits on the owner: pings and finished sessions.
+    var waitingTotal: Int { earsCount + sessionsWaiting.count }
+    /// The most urgent of it: a session that asks something counts as orange.
+    var waitingUrgency: Urgency {
+        sessionsWaiting.contains { $0.state == .asks } ? max(earsUrgency, .orange) : earsUrgency
+    }
+    func closedSize(peek: Bool) -> CGSize? {
+        metrics.closedSize(waiting: waitingTotal, working: sessionsWorking.count, peek: peek)
+    }
     // Waiting
     @Published var waitingRows: [TodoTask] = []
     @Published var waitingCount = 0
@@ -146,6 +170,8 @@ struct IslandActions {
     var reply: (String, String) -> Void = { _, _ in }
     /// Opens the task's Claude Code session in the Claude app.
     var open: (String) -> Void = { _ in }
+    /// Opens a session from the list in the Claude app (its local_ id).
+    var openClaude: (String) -> Void = { _ in }
     /// The island needs the keyboard (a field is about to take focus).
     var wantKeyboard: () -> Void = {}
     var openFromNotch: () -> Void = {}
@@ -357,7 +383,7 @@ struct IslandView: View {
     var body: some View {
         let m = model.metrics
         let open = model.mode != .closed
-        let closed = m.closedSize(count: model.earsCount, peek: model.peek)
+        let closed = model.closedSize(peek: model.peek)
         let w = open ? kIslandWidth : (closed?.width ?? 0)
         let h = open ? max(model.height, m.bar) : (closed?.height ?? m.bar)
         let r: CGFloat = open ? 26 : 9
@@ -402,7 +428,7 @@ struct IslandView: View {
         .animation(shapeSpring(reduceMotion), value: open)
         .animation(shapeSpring(reduceMotion), value: model.height)
         .animation(peekSpring(reduceMotion), value: model.peek)
-        .animation(shapeSpring(reduceMotion), value: model.earsCount > 0)
+        .animation(shapeSpring(reduceMotion), value: model.closedSize(peek: false))
         .animation(reduceMotion ? nil : .spring(response: 0.22, dampingFraction: 0.45), value: model.bumped)
         .onPreferenceChange(HeightKey.self) { h in
             if h > 0, abs(model.height - h) > 0.5 { model.height = h }
@@ -451,30 +477,59 @@ struct EarsBar: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
+    /// Closed: sessions working on the left, what waits on the owner (pings, finished sessions) on the right.
     @ViewBuilder private var idleEars: some View {
-        let n = model.earsCount
+        let w = model.sessionsWorking.count
+        let n = model.waitingTotal
         if model.peek {
-            if n > 0 {
-                Button { actions.openWaiting() } label: {
-                    HStack(spacing: 6) { Dot(color: Ink.urgency(model.earsUrgency)); Text(Fmt.waitingShort(n)) }
+            if w > 0 {
+                Button { actions.switchTo(.waiting) } label: {
+                    HStack(spacing: 6) { WorkingRing(); Text("\(w) working") }
                 }
                 .buttonStyle(EarStyle(strong: true))
-                .accessibilityLabel("\(Fmt.waitingLabel(n)), opens the list")
+                .accessibilityLabel("\(Fmt.sessions(w)) working, opens the list")
                 .transition(reduceMotion ? .identity : earsTransition)
             }
+            if w == 0 { waitingEar(n) }
             Spacer(minLength: 0)
+            if w > 0 { waitingEar(n).padding(.trailing, 6) }
             ear(icon: "plus", label: "New task") { actions.switchTo(.compose) }
                 .transition(reduceMotion ? .identity : earsTransition)
-        } else if n > 0 {
+        } else if w > 0 || n > 0 {
             HStack(spacing: 0) {
-                Dot(color: Ink.urgency(model.earsUrgency))
+                if w > 0 {
+                    HStack(spacing: 5) {
+                        WorkingRing()
+                        Text("\(w)").font(Geist.font(12, 500)).foregroundStyle(Ink.on2).monospacedDigit()
+                    }
+                    .accessibilityElement()
+                    .accessibilityLabel("\(Fmt.sessions(w)) working")
+                    .transition(reduceMotion ? .identity : earsTransition)
+                }
                 Spacer(minLength: 0)
-                Text("\(n)").font(Geist.font(12, 500)).foregroundStyle(Ink.on2).monospacedDigit()
+                if n > 0 {
+                    HStack(spacing: 5) {
+                        Dot(color: Ink.urgency(model.waitingUrgency))
+                        Text("\(n)").font(Geist.font(12, 500)).foregroundStyle(Ink.on2).monospacedDigit()
+                    }
+                    .accessibilityElement()
+                    .accessibilityLabel("\(n) waiting on you, most urgent: \(model.waitingUrgency.word)")
+                    .accessibilityAddTraits(.isButton)
+                    .accessibilityAction(.default) { actions.openWaiting() }
+                    .transition(reduceMotion ? .identity : earsTransition)
+                }
             }
-            .accessibilityElement()
-            .accessibilityLabel("\(Fmt.waitingLabel(n)), most urgent: \(model.earsUrgency.word)")
-            .accessibilityAddTraits(.isButton)
-            .accessibilityAction(.default) { actions.openWaiting() }
+        }
+    }
+
+    /// "● 4 waiting": pings and finished sessions; opens the list.
+    @ViewBuilder private func waitingEar(_ n: Int) -> some View {
+        if n > 0 {
+            Button { actions.openWaiting() } label: {
+                HStack(spacing: 6) { Dot(color: Ink.urgency(model.waitingUrgency)); Text(Fmt.waitingShort(n)) }
+            }
+            .buttonStyle(EarStyle(strong: true))
+            .accessibilityLabel("\(n) waiting on you, opens the list")
             .transition(reduceMotion ? .identity : earsTransition)
         }
     }
@@ -565,6 +620,35 @@ struct EarsBar: View {
 }
 
 // MARK: - Bits
+
+/// A small ring that turns while a session works. Still with Reduce Motion and in snapshots.
+struct WorkingRing: View {
+    var size: CGFloat = 9
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.islandStill) private var still
+
+    var body: some View {
+        Group {
+            if reduceMotion || still {
+                ring(0)
+            } else {
+                TimelineView(.animation(minimumInterval: 1 / 30)) { ctx in
+                    ring(ctx.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 1.1) / 1.1 * 360)
+                }
+            }
+        }
+        .frame(width: size, height: size)
+        .accessibilityHidden(true)
+    }
+
+    private func ring(_ angle: Double) -> some View {
+        ZStack {
+            Circle().stroke(Ink.island3, lineWidth: 1.8)
+            Circle().trim(from: 0, to: 0.3).stroke(Color.white, style: StrokeStyle(lineWidth: 1.8, lineCap: .round))
+                .rotationEffect(.degrees(angle - 90))
+        }
+    }
+}
 
 /// The urgency dot. Hned pulses (a ring that grows and fades) until the owner clicks.
 struct Dot: View {
@@ -1290,32 +1374,130 @@ struct WaitingCard: View {
     let actions: IslandActions
     @FocusState private var focused: String?
     static let maxRows = 8
+    static let maxSessions = 4
 
     var body: some View {
+        let working = Array(model.sessionsWorking.prefix(Self.maxSessions))
+        let finished = Array(model.sessionsWaiting.prefix(Self.maxSessions))
+        let pings = Array(model.waitingRows.prefix(max(2, Self.maxRows - working.count - finished.count)))
+        let grouped = !working.isEmpty || !finished.isEmpty
         VStack(alignment: .leading, spacing: 0) {
-            if model.waitingRows.isEmpty {
+            if pings.isEmpty && !grouped {
                 QuietLine(text: "Nothing waiting.").flyIn(1)
             } else {
-                ForEach(Array(model.waitingRows.prefix(Self.maxRows).enumerated()), id: \.element.id) { i, t in
-                    ListRow(id: t.id, model: model, focused: $focused, focusable: true) { lit in
-                        WaitingRowContent(task: t, now: model.now, lit: lit)
+                if !working.isEmpty {
+                    GroupHead(text: "Working", count: model.sessionsWorking.count).flyIn(1)
+                    ForEach(Array(working.enumerated()), id: \.element.id) { i, s in
+                        sessionRow(s).flyIn(2 + i)
                     }
-                    .accessibilityElement(children: .ignore)
-                    .accessibilityLabel(WaitingRowContent.label(t, now: model.now))
-                    .flyIn(1 + i)
                 }
-                if model.waitingRows.count > Self.maxRows {
-                    Text("and \(model.waitingRows.count - Self.maxRows) more")
+                if !finished.isEmpty || !pings.isEmpty {
+                    if grouped {
+                        GroupHead(text: "Waiting on you", count: model.sessionsWaiting.count + model.waitingRows.count)
+                            .padding(.top, working.isEmpty ? 0 : 6)
+                            .flyIn(2 + working.count)
+                    }
+                    ForEach(Array(finished.enumerated()), id: \.element.id) { i, s in
+                        sessionRow(s).flyIn(3 + working.count + i)
+                    }
+                    ForEach(Array(pings.enumerated()), id: \.element.id) { i, t in
+                        ListRow(id: t.id, model: model, focused: $focused, focusable: true) { lit in
+                            WaitingRowContent(task: t, now: model.now, lit: lit)
+                        }
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel(WaitingRowContent.label(t, now: model.now))
+                        .flyIn(3 + working.count + finished.count + i)
+                    }
+                }
+                let hiddenCount = (model.sessionsWorking.count - working.count) + (model.sessionsWaiting.count - finished.count)
+                    + (model.waitingRows.count - pings.count)
+                if hiddenCount > 0 {
+                    Text("and \(hiddenCount) more")
                         .font(Geist.font(12.5))
                         .foregroundStyle(Ink.on3)
                         .frame(maxWidth: .infinity, minHeight: 30, alignment: .leading)
                         .padding(.leading, 18)
-                        .flyIn(1 + Self.maxRows)
+                        .flyIn(3 + Self.maxRows)
                 }
             }
         }
         .padding(.top, 4)
         .onChange(of: focused) { _, f in model.hoverRow = f }
+    }
+
+    /// A session: a click opens it in the Claude app.
+    private func sessionRow(_ s: ClaudeSession) -> some View {
+        ListRow(id: s.id, model: model, focused: $focused, focusable: true) { lit in
+            SessionRowContent(session: s, now: model.now, lit: lit)
+        }
+        .onTapGesture { actions.openClaude(s.id) }
+        .onKeyPress(.return) { actions.openClaude(s.id); return .handled }
+        .onKeyPress(.space) { actions.openClaude(s.id); return .handled }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(SessionRowContent.label(s, now: model.now))
+        .accessibilityAddTraits(.isButton)
+        .accessibilityHint("Opens it in Claude")
+        .accessibilityAction(.default) { actions.openClaude(s.id) }
+        .help("Open in Claude")
+    }
+}
+
+/// "Working 3": a quiet label above a group of the list.
+private struct GroupHead: View {
+    let text: String
+    let count: Int
+    var body: some View {
+        HStack(spacing: 6) {
+            Text(text)
+            Text("\(count)").monospacedDigit().foregroundStyle(Ink.on3)
+        }
+        .font(Geist.font(11.5, 600))
+        .foregroundStyle(Ink.on2)
+        .frame(maxWidth: .infinity, minHeight: 24, alignment: .leading)
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isHeader)
+    }
+}
+
+private struct SessionRowContent: View {
+    let session: ClaudeSession
+    let now: Date
+    let lit: Bool
+
+    static func sub(_ s: ClaudeSession) -> String {
+        switch s.state {
+        case .working: return "working"
+        case .asks: return "asks you"
+        case .done: return "done"
+        }
+    }
+
+    static func label(_ s: ClaudeSession, now: Date) -> String {
+        [s.title, sub(s), Fmt.ago(s.at, now: now)].joined(separator: ", ")
+    }
+
+    var body: some View {
+        switch session.state {
+        case .working: WorkingRing(size: 8)
+        case .asks: Dot(color: Ink.urgency(.orange))
+        case .done: Dot(color: Ink.urgency(.green))
+        }
+        Text(session.title)
+            .font(Geist.font(13, 550))
+            .lineLimit(1)
+            .truncationMode(.tail)
+            .layoutPriority(1)
+        if lit {
+            Text(Self.sub(session))
+                .foregroundStyle(Ink.on3)
+                .lineLimit(1)
+        }
+        Spacer(minLength: 0)
+        Text(Fmt.ago(session.at, now: now))
+            .font(Geist.font(12.5))
+            .foregroundStyle(Ink.on2)
+            .monospacedDigit()
+            .fixedSize()
     }
 }
 

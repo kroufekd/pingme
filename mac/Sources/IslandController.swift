@@ -133,6 +133,7 @@ final class IslandController {
     func tick(now: Date = Date()) {
         place()
         tickOutgoing(now)
+        tickSessions(now)
         updateReplyDelivery()
         var changed = false
         let due = store.due(at: now)
@@ -404,6 +405,7 @@ final class IslandController {
         snooze: { [weak self] id in self?.snooze(id) },
         reply: { [weak self] id, text in self?.reply(id, text) },
         open: { [weak self] id in self?.openSession(id) },
+        openClaude: { [weak self] id in self?.openClaude(id) },
         wantKeyboard: { [weak self] in self?.panel?.makeKey() },
         openFromNotch: { [weak self] in self?.openFromUser(.compose) },
         openWaiting: { [weak self] in self?.openFromUser(.waiting) },
@@ -482,6 +484,35 @@ final class IslandController {
         }
     }
 
+    // MARK: Claude sessions
+
+    /// A finished session leaves the list once opened (the Claude app then marks it as seen).
+    private func openClaude(_ id: String) {
+        guard let s = (model.sessionsWorking + model.sessionsWaiting).first(where: { $0.id == id }) else { return }
+        ClaudeSessions.open(s)
+        model.sessionsWaiting.removeAll { $0.id == id }
+        closeTool()
+    }
+
+    /// Every few seconds: the Claude app's sessions in their two groups.
+    private func tickSessions(_ now: Date) {
+        guard now.timeIntervalSince(sessionsAt) >= 3 else { return }
+        sessionsAt = now
+        sessionWatch.scan { [weak self] all in self?.applySessions(all) }
+    }
+
+    private func applySessions(_ all: [ClaudeSession]) {
+        let app = ClaudeSessions.app()
+        var (working, waiting) = ClaudeSessions.groups(all, appRunning: app.running, appFront: app.front)
+        // A session the Stop hook already put on the island as a task counts once, as that task.
+        let onIsland = Set(store.pending.compactMap(\.agentSession))
+        waiting.removeAll { $0.cli.map(onIsland.contains) ?? false }
+        let before = model.closedSize(peek: model.peek)
+        if working != model.sessionsWorking { model.sessionsWorking = working }
+        if waiting != model.sessionsWaiting { model.sessionsWaiting = waiting }
+        if target == .closed, settled, model.closedSize(peek: model.peek) != before { applyFrame() }
+    }
+
     private func openSession(_ id: String) {
         guard let t = store.task(id), let session = t.agentSession else { return }
         bridge.open(session: session)
@@ -492,6 +523,9 @@ final class IslandController {
     // MARK: Files
 
     /// An agent's files wait on the island for 10 seconds (Outgoing, the MCP side waits for the verdict).
+    private let sessionWatch = ClaudeSessionWatch()
+    private var sessionsAt = Date.distantPast
+
     /// Requests already on the island, so one is never shown twice.
     private var outgoingSeen = Set<String>()
 
@@ -826,7 +860,7 @@ final class IslandController {
     private func islandRect() -> NSRect? {
         let size: CGSize
         if target == .closed {
-            guard let s = model.metrics.closedSize(count: model.earsCount, peek: model.peek) else { return nil }
+            guard let s = model.closedSize(peek: model.peek) else { return nil }
             size = s
         } else {
             size = CGSize(width: kIslandWidth, height: model.height)
@@ -949,15 +983,14 @@ final class IslandController {
     /// Open: the full island. Closed: just the notch (or the dot and count), so the rest of the
     /// menu bar stays clickable.
     private func applyFrame(open: Bool = false) {
-        guard let p = panel ?? (model.earsCount > 0 || model.metrics.hasNotch ? makePanel() : nil) else { return }
+        guard let p = panel ?? (model.closedSize(peek: false) != nil ? makePanel() : nil) else { return }
         panel = p
-        let m = model.metrics
         let size: CGSize
         if open {
             size = CGSize(width: kIslandWidth + 2 * Self.pad.width, height: model.height + Self.pad.height)
-        } else if let s = m.closedSize(count: model.earsCount, peek: model.peek) {
+        } else if let s = model.closedSize(peek: model.peek) {
             // While it peeks the window already has the wide size; it shrinks after the island has.
-            size = model.peek ? (m.closedSize(count: model.earsCount, peek: true) ?? s) : s
+            size = model.peek ? (model.closedSize(peek: true) ?? s) : s
         } else {
             if p.isVisible { p.orderOut(nil) }
             return
