@@ -138,4 +138,58 @@ extension Selftest {
         c.check("sent ones leave the list", states[3])
         c.check("a download cut short by a quit can be tried again", states[4])
     }
+
+    /// The Claude app's sessions: which records count, and how they split into the two groups.
+    static func claudeSessions(_ c: Checks) {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        func rec(_ id: String, _ extra: [String: Any]) -> Data {
+            var o: [String: Any] = ["sessionId": id, "cliSessionId": "cli-\(id)", "title": "T \(id)", "isArchived": false]
+            o.merge(extra) { $1 }
+            return try! JSONSerialization.data(withJSONObject: o)
+        }
+        let ms = { (ago: TimeInterval) in (now.timeIntervalSince1970 - ago) * 1000 }
+        let working = ClaudeSessions.parse(rec("local_a", ["turnOpenAt": ms(60), "lastFocusedAt": ms(30)]), now: now)
+        c.check("a running turn is working", working?.state == .working && working?.title == "T local_a")
+        let asks = ClaudeSessions.parse(rec("local_b", ["lastTurnEdgeAt": ms(60), "lastFocusedAt": ms(600),
+                                                        "postTurnSummary": ["status_category": "blocked"]]), now: now)
+        c.check("finished with a question since last looked: asks", asks?.state == .asks)
+        let done = ClaudeSessions.parse(rec("local_c", ["lastTurnEdgeAt": ms(60), "postTurnSummary": ["status_category": "completed"]]), now: now)
+        c.check("finished and never opened: done", done?.state == .done)
+        c.check("opened after it finished: not listed",
+                ClaudeSessions.parse(rec("local_d", ["lastTurnEdgeAt": ms(600), "lastFocusedAt": ms(60)]), now: now) == nil)
+        c.check("older than a day: not listed", ClaudeSessions.parse(rec("local_e", ["lastTurnEdgeAt": ms(90_000)]), now: now) == nil)
+        c.check("archived: not listed",
+                ClaudeSessions.parse(rec("local_f", ["turnOpenAt": ms(60), "isArchived": true]), now: now) == nil)
+        c.check("not a session record: ignored", ClaudeSessions.parse(rec("cse_x", ["turnOpenAt": ms(60)]), now: now) == nil)
+        let sly = ClaudeSessions.parse(rec("local_g", ["turnOpenAt": ms(1), "title": "a\u{202E}b\nc"]), now: now)
+        c.check("titles are one plain line", sly?.title == "abc")
+        let untitled = ClaudeSessions.parse(rec("local_h", ["turnOpenAt": ms(1), "title": "", "worktreeName": "fix-login"]), now: now)
+        c.check("untitled: the worktree's name", untitled?.title == "fix-login")
+
+        let all = [working, asks, done].compactMap { $0 }
+        let g = ClaudeSessions.groups(all, appRunning: true, appFront: false)
+        c.check("two groups: working, then what waits (questions first)",
+                g.working.map(\.id) == ["local_a"] && g.waiting.map(\.id) == ["local_b", "local_c"])
+        c.check("without the Claude app nothing works", ClaudeSessions.groups(all, appRunning: false, appFront: false).working.isEmpty)
+        var front = all
+        front[2].focusedAt = now
+        c.check("the session in front counts as seen",
+                ClaudeSessions.groups(front, appRunning: true, appFront: true).waiting.map(\.id) == ["local_b"])
+
+        // The watcher reads a folder of records and only what changed.
+        let fm = FileManager.default
+        let dir = fm.temporaryDirectory.appendingPathComponent("pingme-selftest-sessions-\(UUID().uuidString)/env/x", isDirectory: true)
+        try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: dir.deletingLastPathComponent().deletingLastPathComponent()) }
+        fm.createFile(atPath: dir.appendingPathComponent("local_a.json").path, contents: rec("local_a", ["turnOpenAt": Date().ms]))
+        fm.createFile(atPath: dir.appendingPathComponent("local_b.json").path, contents: Data("{".utf8))
+        let watch = ClaudeSessionWatch(dir: dir.deletingLastPathComponent().deletingLastPathComponent())
+        let got = DispatchSemaphore(value: 0)
+        nonisolated(unsafe) var seen: [ClaudeSession] = []
+        watch.scan { s in seen = s; got.signal() }
+        // The callback runs on the main queue: let it run.
+        let until = Date().addingTimeInterval(3)
+        while got.wait(timeout: .now()) == .timedOut && Date() < until { RunLoop.main.run(until: Date().addingTimeInterval(0.02)) }
+        c.check("the watcher finds records in subfolders and skips broken ones", seen.map(\.id) == ["local_a"])
+    }
 }
