@@ -108,6 +108,8 @@ struct TodoTask: Codable, Identifiable, Equatable {
     var plain: Bool? = nil
     /// The text could not be decrypted on this Mac; the title is a placeholder.
     var unreadable: Bool? = nil
+    /// Files with the ping: the list, the key and what the person did with them.
+    var files: PingFiles? = nil
 
     var id: String { _id }
     var showAt: Date { Date(ms: max(dueAt, snoozedUntil ?? 0)) }
@@ -238,6 +240,8 @@ final class TaskStore: ObservableObject {
     fileprivate(set) var acks: [String] = []
     /// Status changes for senders, sent with the next sync and removed after a 200.
     fileprivate(set) var outbox: [StatusEvent] = []
+    /// Pings whose files this Mac is finished with (saved or discarded), to tell the server so it can drop the blob.
+    fileprivate(set) var filesDone: [String] = []
     /// Recently applied server messages, so a repeated delivery does nothing.
     private var seen: [String] = []
     private var lastAt: Double = 0
@@ -249,6 +253,7 @@ final class TaskStore: ObservableObject {
         var acks: [String]
         var seen: [String]
         var outbox: [StatusEvent]?
+        var filesDone: [String]?
     }
 
     init(fileURL: URL?) {
@@ -288,11 +293,12 @@ final class TaskStore: ObservableObject {
         acks = saved.acks
         seen = saved.seen
         outbox = saved.outbox ?? []
+        filesDone = saved.filesDone ?? []
     }
 
     private func persist() {
         guard let url = fileURL else { return }
-        let saved = Saved(pending: pending, done: done, acks: acks, seen: seen, outbox: outbox)
+        let saved = Saved(pending: pending, done: done, acks: acks, seen: seen, outbox: outbox, filesDone: filesDone)
         if let data = try? JSONEncoder().encode(saved) { try? data.write(to: url, options: .atomic) }
     }
 
@@ -303,6 +309,7 @@ final class TaskStore: ObservableObject {
         done.removeAll { ($0.doneAt ?? 0) < cutoff }
         if done.count > 100 { done.removeLast(done.count - 100) }
         if outbox.count > 500 { outbox.removeFirst(outbox.count - 500) }
+        if filesDone.count > 200 { filesDone.removeFirst(filesDone.count - 200) }
         persist()
     }
 
@@ -409,6 +416,11 @@ final class TaskStore: ObservableObject {
         var t = pending.remove(at: i)
         let now = Date().ms
         t.doneAt = now
+        // Done without saving the files: they are thrown away (a download in flight still finishes).
+        if let f = t.files, f.state == .new || f.state == .failed {
+            t.files?.state = .discarded
+            if let ref = t.taskRef { queueFilesDone(ref) }
+        }
         done.insert(t, at: 0)
         emit(t, "done")
         if let f = t.followUp {
@@ -436,6 +448,38 @@ final class TaskStore: ObservableObject {
     }
 
     func delete(_ id: String) { pending.removeAll { $0.id == id }; commit() }
+
+    // MARK: Files
+
+    /// Changes the files of a task, pending or done (a download can finish after Done).
+    @discardableResult
+    func setFiles(_ id: String, _ change: (inout PingFiles) -> Void) -> TodoTask? {
+        if let i = pending.firstIndex(where: { $0.id == id }), pending[i].files != nil {
+            change(&pending[i].files!)
+            commit()
+            return pending[i]
+        }
+        if let i = done.firstIndex(where: { $0.id == id }), done[i].files != nil {
+            change(&done[i].files!)
+            commit()
+            return done[i]
+        }
+        return nil
+    }
+
+    /// This Mac is finished with the files of `ref`; the next sync tells the server.
+    func queueFilesDone(_ ref: String) {
+        guard !filesDone.contains(ref) else { return }
+        filesDone.append(ref)
+        commit()
+    }
+
+    /// The server heard it.
+    func filesDoneSent(_ refs: [String]) {
+        guard !refs.isEmpty else { return }
+        filesDone.removeAll { refs.contains($0) }
+        persist()
+    }
 
     func add(title: String, dueAt: Date, urgency: Urgency) {
         let title = String(title.trimmingCharacters(in: .whitespacesAndNewlines).prefix(kTitleMax))
@@ -483,7 +527,7 @@ final class TaskStore: ObservableObject {
                 triage: p.forAgent && !p.unreadable ? "running" : nil,
                 ack: AutoAck.due(p, now: Date().ms) ? "pending" : nil,
                 fromUserId: p.fromUserId, toUserId: p.toUserId, fromAgent: p.fromAgent,
-                plain: p.plain ? true : nil, unreadable: p.unreadable ? true : nil))
+                plain: p.plain ? true : nil, unreadable: p.unreadable ? true : nil, files: p.files))
         }
         if seen.count > 500 { seen.removeFirst(seen.count - 500) }
         commit()

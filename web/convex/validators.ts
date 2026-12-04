@@ -126,6 +126,7 @@ export const myDevice = v.object({
   name: v.string(),
   createdAt: v.number(),
   lastSeen: v.number(),
+  files: v.optional(v.boolean()),
 })
 
 export const contactInfo = v.object({

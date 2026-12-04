@@ -38,7 +38,7 @@ struct IslandMetrics: Equatable {
     }
 }
 
-enum IslandMode: Equatable { case closed, task, compose, waiting, people, pair }
+enum IslandMode: Equatable { case closed, task, compose, waiting, people, pair, outgoing }
 
 enum PeopleLoad: Equatable { case idle, loading, loaded, failed(String) }
 
@@ -136,6 +136,8 @@ final class IslandModel: ObservableObject {
     @Published var keyLock: KeyLock?
     /// Snapshots only: which field draws focus and a caret ("reply", "title", "name").
     @Published var stillFocus: String?
+    /// An agent's files on their way out: 10 seconds to cancel each.
+    @Published var outgoing: [OutgoingRow] = []
 }
 
 struct IslandActions {
@@ -160,6 +162,13 @@ struct IslandActions {
     /// Reads the key from the Keychain again (and restarts pingme when that alone did not help).
     var retryKey: () -> Void = {}
     var openKeychain: () -> Void = {}
+    /// Files: stop an agent's files before they go (by ping ref).
+    var cancelOutgoing: (String) -> Void = { _ in }
+    /// Files that came with a ping (by task id): save to Downloads, save for the agent, throw away, show in Finder.
+    var saveFiles: (String) -> Void = { _ in }
+    var filesToAgent: (String) -> Void = { _ in }
+    var discardFiles: (String) -> Void = { _ in }
+    var showFiles: (String) -> Void = { _ in }
 }
 
 /// Why the island cannot use this Mac's key.
@@ -413,6 +422,7 @@ struct IslandView: View {
             case .waiting: WaitingCard(model: model, actions: actions)
             case .people: PeopleCard(model: model, actions: actions)
             case .pair: PairCard(model: model, actions: actions)
+            case .outgoing: OutgoingCard(model: model, actions: actions)
             case .closed: EmptyView()
             }
         }
@@ -504,6 +514,16 @@ struct EarsBar: View {
             listEar.modifier(Arrive(model: model))
             Spacer(minLength: 0)
             ear(icon: "plus", label: "New task") { actions.switchTo(.compose) }.modifier(Arrive(model: model))
+        case .outgoing:
+            HStack(spacing: 6) {
+                Icon(name: "file", size: 14, color: Ink.urgency(.orange))
+                Text("Sending files")
+            }
+            .foregroundStyle(Ink.urgency(.orange))
+            .frame(minHeight: 24)
+            .accessibilityElement(children: .combine)
+            .modifier(Arrive(model: model))
+            Spacer(minLength: 0)
         case .closed:
             EmptyView()
         }
@@ -817,6 +837,9 @@ struct TaskCard: View {
                             .textSelection(.enabled)
                             .contextMenu { copyButton(report) }
                             .accessibilityLabel("Agent report: \(report)")
+                    }
+                    if let files = task.files {
+                        FilesBlock(task: task, files: files, hidden: hidden, actions: actions, width: Self.titleWidth)
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)

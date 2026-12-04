@@ -211,6 +211,9 @@ enum Selftest {
         check("short key fails", throwsError { try Seal.seal(publicKey: "AAAA", plaintext: "x", aad: Data()) })
         check("newRef is 22 base64url chars", Seal.newRef().range(of: "^[A-Za-z0-9_-]{22}$", options: .regularExpression) != nil)
 
+        // 4b. Files (Files.swift) against what the web sealed with fixed nonces, then fresh ones.
+        files(file: file, check: check)
+
         // 5. Emit Swift-made vectors for the web side to open.
         if let emit {
             do {
@@ -232,6 +235,84 @@ enum Selftest {
 
         print("\(passed) passed, \(failed) failed")
         return failed == 0
+    }
+
+    struct FileVectors: Decodable {
+        struct Blob: Decodable {
+            struct F: Decodable { var name: String; var data: String }
+            var nonce: String
+            var files: [F]
+            var sealed: String
+        }
+        struct Names: Decodable { var nonce: String; var json: String; var sealed: String }
+        var ref: String
+        var key: String
+        var blob: Blob
+        var names: Names
+    }
+
+    /// shared/files-vectors.json next to the HPKE vectors.
+    private static func files(file: String, check: (String, @autoclosure () throws -> Bool) -> Void) {
+        func throwsError(_ body: () throws -> Any) -> Bool {
+            do { _ = try body(); return false } catch { return true }
+        }
+        let path = (file as NSString).deletingLastPathComponent + "/files-vectors.json"
+        guard let data = FileManager.default.contents(atPath: path),
+              let v = try? JSONDecoder().decode(FileVectors.self, from: data),
+              let key = Data(base64Encoded: v.key) else {
+            check("files vectors at \(path)", false)
+            return
+        }
+        check("files: web blob opens and splits into its files", try {
+            let entries = try Files.openNames(key: key, names: v.names.sealed, ref: v.ref)
+            let parts = try Files.openBlob(key: key, blob: Data(base64Encoded: v.blob.sealed) ?? Data(), ref: v.ref, entries: entries)
+            return entries.map(\.name) == v.blob.files.map(\.name)
+                && parts.map { $0.base64EncodedString() } == v.blob.files.map(\.data)
+        }())
+        check("files: same key and nonce seal to the same bytes as the web", try {
+            var plain = Data()
+            for f in v.blob.files { plain.append(Data(base64Encoded: f.data) ?? Data()) }
+            let blob = try Files.box(key: key, plain, aad: Files.blobAad(v.ref), nonce: Data(base64Encoded: v.blob.nonce))
+            let names = try Files.box(key: key, Data(v.names.json.utf8), aad: Files.namesAad(v.ref),
+                                      nonce: Data(base64Encoded: v.names.nonce))
+            return blob.base64EncodedString() == v.blob.sealed && names.base64EncodedString() == v.names.sealed
+        }())
+        check("files: another ref does not open", throwsError {
+            try Files.openNames(key: key, names: v.names.sealed, ref: Seal.newRef())
+        })
+        check("files: fresh round trip, new key and nonce each time", try {
+            let ref = Seal.newRef()
+            let a = try Files.seal(ref: ref, files: [("a.txt", Data("one".utf8)), ("../x/b.bin", Data(repeating: 7, count: 70_000))])
+            let b = try Files.seal(ref: ref, files: [("a.txt", Data("one".utf8)), ("../x/b.bin", Data(repeating: 7, count: 70_000))])
+            let entries = try Files.openNames(key: Files.key(from: a.keyB64), names: a.names, ref: ref)
+            let parts = try Files.openBlob(key: a.key, blob: a.blob, ref: ref, entries: entries)
+            return entries == [Files.Entry(name: "a.txt", size: 3), Files.Entry(name: "b.bin", size: 70_000)]
+                && parts == [Data("one".utf8), Data(repeating: 7, count: 70_000)] && a.key != b.key
+                && a.blob.prefix(12) != b.blob.prefix(12) && a.blob.count == 70_003 + 28
+        }())
+        check("files: a changed byte or wrong sizes do not open", throwsError {
+            let ref = Seal.newRef()
+            let s = try Files.seal(ref: ref, files: [("a", Data("secret".utf8))])
+            var bent = s.blob
+            bent[bent.startIndex + 20] ^= 1
+            return try Files.openBlob(key: s.key, blob: bent, ref: ref, entries: s.entries)
+        })
+        check("files: sizes must add up", throwsError {
+            let ref = Seal.newRef()
+            let s = try Files.seal(ref: ref, files: [("a", Data("secret".utf8))])
+            return try Files.openBlob(key: s.key, blob: s.blob, ref: ref, entries: [Files.Entry(name: "a", size: 5)])
+        })
+        check("files: limits", throwsError { try Files.seal(ref: "r", files: []) }
+              && throwsError { try Files.seal(ref: "r", files: Array(repeating: ("a", Data([1])), count: 11)) }
+              && throwsError { try Files.seal(ref: "r", files: [("big", Data(count: Files.maxBytes + 1))]) })
+        check("files: clean names like the web", Files.cleanName("../../etc/passwd") == "passwd"
+              && Files.cleanName("C:\\Users\\x\\report.pdf") == "report.pdf" && Files.cleanName(".env") == "env"
+              && Files.cleanName("a\u{0}b\u{202E}\nc.txt") == "abc.txt" && Files.cleanName("   ") == "file"
+              && Files.cleanName(String(repeating: "x", count: 200) + ".pdf") == String(repeating: "x", count: 116) + ".pdf"
+              && Files.cleanName("Příloha ✓.md") == "Příloha ✓.md")
+        check("files: sizes for people like the web", Files.size(12) == "12 B" && Files.size(820_000) == "820 KB"
+              && Files.size(3_400_000) == "3.4 MB" && Files.size(10_485_760) == "10 MB")
+        check("files: key envelope kind", try Seal.aad(kind: .files, ref: "r", from: "a", to: "b") == Data("pingme v1|files|r|a|b".utf8))
     }
 
     private static func hex(_ s: String) throws -> Data {

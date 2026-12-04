@@ -34,6 +34,12 @@ export type Row = {
   /** The automatic "passed it on" note from their Mac, while their own reply has not come. */
   note?: string
   createdAt: number
+  /** Files sent with it, opened on this device. */
+  files?: { name: string; size: number }[]
+  /** Files were sent, but their list is sealed for another device: only the size is known. */
+  filesSize?: number
+  /** Upload progress of the files, 0 to 1, while this device sends them. */
+  upload?: number
 }
 
 /** Starts the automatic note a recipient's Mac sends for a ping to their agent (AutoAck on the Mac). */

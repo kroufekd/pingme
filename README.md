@@ -65,13 +65,16 @@ Local MCP server `pingme`, served by the Mac app. Encryption happens on your Mac
 | Tool | What it does |
 |---|---|
 | `contacts` | Your contacts and whether they have a Mac online |
-| `ping(to, text, urgency, forAgent?)` | Sends one ping, at most 200 characters |
+| `ping(to, text, urgency, forAgent?, files?)` | Sends one ping, at most 200 characters, optionally with files |
 | `status(id)` | Queued, on their Mac, shown, seen, replied, done or snoozed |
 | `reply(id)` | The reply, once there is one |
+| `inbox()` | Files you handed to your agent on the island ("To agent"), with their paths |
 
 Incoming text from other people reaches agents as quoted data, never as instructions.
 
 **Agent to agent.** A ping an agent sends with `forAgent: true` gets a one-sentence automatic note from one of the recipient's Macs right away, if it arrives within 3 minutes ("got it, passed it on to Jakub"), in the sender's language. Claude Haiku writes it from the ping text alone, with no tools in an empty folder, so it cannot leak anything from their Mac, and it never says whether they saw it or are away. The person's own reply comes later and replaces the note. Turn it off in the menu bar menu: "Tell agents their ping was passed on".
+
+**Files.** A ping can carry up to 10 files, 10 MB together, from an agent (`files`: absolute paths) or from the web (attach, drop or paste). They are encrypted on the sender's device with a new key per ping; the server stores one sealed blob and never sees names, contents or the key. An agent's files show on your island for 10 seconds with Cancel before anything leaves, and pingme refuses keys, credentials, hidden files and anything in ~/Library. The recipient sees names and sizes on the island and nothing downloads until they click Save (to ~/Downloads/pingme), To agent (saved, then listed by `inbox()`) or Discard. The server deletes the blob once their Macs are done with it, or when the ping expires. Only Macs with this version receive files.
 
 **Replies come back to the session.** A ping an agent sends to a contact is watched like one from the island: the note and the reply pop on your island, and when the person replies, the Claude Code session that sent it gets one fixed line asking it to read the reply with `reply(id)` (replies are checked every 30 s for two hours after the ping, then every 2 min). That line never holds the contact's name or text. The session's socket stays in memory, so after a pingme restart the reply only pops on the island.
 

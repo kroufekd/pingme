@@ -95,7 +95,7 @@ function upload(t: T, token: string, ref: string, blob: Uint8Array) {
   return t.fetch(`/device/files?ref=${ref}`, {
     method: "POST",
     headers: { Authorization: `Device ${token}`, "Content-Type": "application/octet-stream" },
-    body: blob,
+    body: blob as BlobPart,
   })
 }
 

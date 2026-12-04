@@ -44,6 +44,7 @@ vi.mock('convex/react', async () => {
 
 vi.mock('@convex-dev/auth/react', () => ({
   useAuthActions: () => ({ signIn: h.signIn, signOut: h.signOut }),
+  useAuthToken: () => 'test-jwt',
 }))
 
 const { App } = await import('@/components/app/app')
@@ -349,6 +350,130 @@ describe('sending is end-to-end encrypted', () => {
     await act(() => new Promise((r) => setTimeout(r, 10)))
     expect(mutation('devices:registerWeb')).toHaveBeenCalledTimes(2)
     expect(h.queryArgs['messages:mine']).toEqual({ deviceId: WEB })
+  })
+})
+
+/** A fake XMLHttpRequest for the file upload: keeps what was posted and answers with `reply`. */
+type Posted = { url: string; headers: Record<string, string>; body: Uint8Array }
+function fakeXhr(reply: { status: number; body: unknown }) {
+  const posted: Posted[] = []
+  class FakeXhr {
+    upload: { onprogress: ((e: { lengthComputable: boolean; loaded: number; total: number }) => void) | null } = { onprogress: null }
+    onload: (() => void) | null = null
+    onerror: (() => void) | null = null
+    ontimeout: (() => void) | null = null
+    timeout = 0
+    status = 0
+    responseText = ''
+    private url = ''
+    private headers: Record<string, string> = {}
+    open(_method: string, url: string) {
+      this.url = url
+    }
+    setRequestHeader(k: string, v: string) {
+      this.headers[k] = v
+    }
+    send(body: Blob) {
+      void body.arrayBuffer().then((buf) => {
+        posted.push({ url: this.url, headers: this.headers, body: new Uint8Array(buf) })
+        this.upload.onprogress?.({ lengthComputable: true, loaded: buf.byteLength / 2, total: buf.byteLength })
+        this.status = reply.status
+        this.responseText = JSON.stringify(reply.body)
+        this.onload?.()
+      })
+    }
+  }
+  vi.stubGlobal('XMLHttpRequest', FakeXhr)
+  return posted
+}
+
+/** Dominik's Mac takes files (its app said so). */
+const dominikFiles = () => {
+  const c = dominik()
+  c.devices = c.devices.map((d) => ({ ...d, files: true }))
+  return c
+}
+
+function attachFiles(container: HTMLElement, files: File[]) {
+  const input = container.querySelector('input[type="file"]') as HTMLInputElement
+  fireEvent.change(input, { target: { files } })
+}
+
+describe('files', () => {
+  afterEach(() => vi.unstubAllGlobals())
+
+  it('seals the files on this device, uploads only ciphertext and gives the key to Macs that take files', async () => {
+    member([], [dominikFiles()])
+    h.results['messages:send'] = { ok: true, ref: 'x' }
+    const posted = fakeXhr({ status: 200, body: { ok: true, ref: 'x', size: 1 } })
+    const view = render(<App />)
+    await screen.findByRole('textbox', { name: 'Ping' })
+    attachFiles(view.container, [
+      new File(['tajná smlouva'], 'smlouva.txt', { type: 'text/plain' }),
+      new File([new Uint8Array([1, 2, 3])], '../fotka.jpg'),
+    ])
+    expect(screen.getByRole('list', { name: /^Attached: 2 files/ })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Remove fotka.jpg' })).toBeInTheDocument()
+    await sendTitle('Smlouva a fotka')
+
+    await waitFor(() => expect(mutation('messages:send')).toHaveBeenCalledTimes(1))
+    const args = sends()[0]
+    expect(posted).toHaveLength(1)
+    expect(posted[0].url).toBe(`https://amiable-magpie-936.convex.site/files?ref=${args.ref}`)
+    expect(posted[0].headers.Authorization).toBe('Bearer test-jwt')
+    expect(new TextDecoder().decode(posted[0].body)).not.toContain('tajná')
+    expect(JSON.stringify(args)).not.toContain('smlouva.txt')
+    // The key: to Dominik's Mac (it takes files) and to my devices. Opened, it opens the names and the blob.
+    expect(args.files.envelopes.map((e: { deviceId: string }) => e.deviceId)).toEqual([`mac-${DOMINIK}`])
+    expect(args.files.titleEnvelopes.map((e: { deviceId: string }) => e.deviceId).sort()).toEqual(['mac-me', WEB])
+    const keyB64 = await openFor(K.dominikMac.privateKey, 'files', args.ref, args.files.envelopes[0])
+    const { keyFrom, openBlob, openNames } = await import('@/lib/files')
+    const entries = await openNames(keyFrom(keyB64), args.files.names, args.ref)
+    expect(entries).toEqual([
+      { name: 'smlouva.txt', size: 14 },
+      { name: 'fotka.jpg', size: 3 },
+    ])
+    const parts = await openBlob(keyFrom(keyB64), posted[0].body, args.ref, entries)
+    expect(new TextDecoder().decode(parts[0])).toBe('tajná smlouva')
+    // The form is empty again, the row lists the files.
+    expect(screen.queryByRole('list', { name: /^Attached/ })).toBeNull()
+    fireEvent.click(sentToggle())
+    expect(await screen.findByText('smlouva.txt, fotka.jpg')).toBeInTheDocument()
+  })
+
+  it('a Mac app too old for files: said right away, nothing is uploaded or sent', async () => {
+    member([], [dominik()])
+    const posted = fakeXhr({ status: 200, body: { ok: true } })
+    const view = render(<App />)
+    await screen.findByRole('textbox', { name: 'Ping' })
+    attachFiles(view.container, [new File(['x'], 'a.txt')])
+    expect(await screen.findByText("Dominik's Mac app is too old for files.")).toBeInTheDocument()
+    await sendTitle('Posílám soubor')
+    await act(() => new Promise((r) => setTimeout(r, 10)))
+    expect(posted).toHaveLength(0)
+    expect(mutation('messages:send')).not.toHaveBeenCalled()
+  })
+
+  it('a refused upload says why and puts the text and the files back', async () => {
+    member([], [dominikFiles()])
+    fakeXhr({ status: 429, body: { ok: false, error: 'rate-limited' } })
+    const view = render(<App />)
+    await screen.findByRole('textbox', { name: 'Ping' })
+    attachFiles(view.container, [new File(['x'], 'a.txt')])
+    const title = await sendTitle('Posílám soubor')
+    expect(await screen.findByText("That's 50 MB of files today. Try again tomorrow.")).toBeInTheDocument()
+    expect(title).toHaveValue('Posílám soubor')
+    expect(screen.getByRole('button', { name: 'Remove a.txt' })).toBeInTheDocument()
+    expect(mutation('messages:send')).not.toHaveBeenCalled()
+  })
+
+  it('more than 10 files or 10 MB: the rest is left out and said', async () => {
+    member([], [dominikFiles()])
+    const view = render(<App />)
+    await screen.findByRole('textbox', { name: 'Ping' })
+    attachFiles(view.container, Array.from({ length: 11 }, (_, i) => new File(['x'], `${i}.txt`)))
+    expect(await screen.findByText('Up to 10 files in one ping.')).toBeInTheDocument()
+    expect(screen.getByRole('list', { name: /^Attached: 10 files/ })).toBeInTheDocument()
   })
 })
 

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import type { CSSProperties } from 'react'
+import { formatSize } from '@/lib/files'
 import { initials } from '@/lib/people'
 import { ICONS, KINDS, kindOf, spokenFor, urgencyOf, wordFor } from '@/lib/tasks'
 import type { Kind, Row } from '@/lib/tasks'
@@ -9,6 +10,7 @@ import { Icon } from './icon'
 export const SENT_ID = 'u-sent'
 export const TITLE_ELSEWHERE = 'Text is on another device.'
 export const REPLY_ELSEWHERE = 'Reply is on another device.'
+export const FILES_ELSEWHERE = 'Files, names on another device'
 
 /** A reply this device has to show: its text, or the note that it was sealed for another device. */
 function hasReply(r: Row) {
@@ -78,6 +80,35 @@ function StatusCell({ row, kind, now }: { row: Row; kind: Kind; now: number }) {
   )
 }
 
+/** The files that went with a ping: names and size, and a thin bar while they upload. */
+function FilesLine({ row }: { row: Row }) {
+  if (!row.files?.length && row.filesSize === undefined) return null
+  const total = row.files ? row.files.reduce((n, f) => n + f.size, 0) : (row.filesSize ?? 0)
+  const uploading = row.upload !== undefined && row.upload < 1
+  const names = row.files?.map((f) => f.name).join(', ')
+  return (
+    <p className={names ? 'it-f' : 'it-f it-miss'}>
+      <Icon name="file" size={14} />
+      <span className="vh">{row.files?.length === 1 ? 'File: ' : 'Files: '}</span>
+      <span className="it-fn" title={names}>
+        {names ?? FILES_ELSEWHERE}
+      </span>
+      <span className="it-fs">{formatSize(total)}</span>
+      {uploading && (
+        <span
+          className="it-up"
+          role="progressbar"
+          aria-label="Uploading the files"
+          aria-valuemin={0}
+          aria-valuemax={100}
+          aria-valuenow={Math.round((row.upload ?? 0) * 100)}
+          style={{ '--p': row.upload ?? 0 } as CSSProperties}
+        />
+      )}
+    </p>
+  )
+}
+
 function Item({ row, reply, now, isNew, index, showWho }: { row: Row; reply: string | undefined; now: number; isNew: boolean; index: number; showWho: boolean }) {
   const u = urgencyOf(row.urgency)
   const kind = kindOf(row, now)
@@ -109,6 +140,7 @@ function Item({ row, reply, now, isNew, index, showWho }: { row: Row; reply: str
             <span className="vh">Loading text</span>
           </p>
         )}
+        <FilesLine row={row} />
         {kind === 'lost' && <p className="it-lost">{NOT_DELIVERED}</p>}
         {row.note && !reply && (
           <p className="it-r">

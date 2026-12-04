@@ -1,15 +1,20 @@
+import { useAuthToken } from '@convex-dev/auth/react'
 import { useMutation, useQuery } from 'convex/react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { api } from '@/lib/api'
 import { browserName, loadDeviceKey } from '@/lib/device-key'
 import type { DeviceKey } from '@/lib/device-key'
-import { isOnline, openRow, sendSealed } from '@/lib/network'
+import { SITE_URL } from '@/lib/deployment'
+import { cleanName, keyFrom, openNames, sealFiles } from '@/lib/files'
+import type { FileEntry } from '@/lib/files'
+import { fileMacs, isOnline, openRow, sendSealed } from '@/lib/network'
 import type { ContactsView, MineView, SentRow } from '@/lib/network'
 import { newRef } from '@/lib/seal'
 import type { Kind } from '@/lib/seal'
 import { autoNote } from '@/lib/tasks'
 import type { Row } from '@/lib/tasks'
 import { REPLIES, isLeaving, setLeaving } from '@/lib/forget'
+import { uploadBlob } from '@/lib/upload'
 import { vaultGet, vaultSet } from '@/lib/vault'
 import type { NewTask, SendResult } from './task-form'
 
@@ -97,6 +102,10 @@ export function useSent({
 }) {
   const sendMutation = useMutation(api.messages.send)
   const ackMutation = useMutation(api.messages.ackReply)
+  // The Convex Auth token: the file upload goes to an HTTP action, outside the Convex client.
+  const token = useAuthToken()
+  const tokenRef = useRef(token)
+  tokenRef.current = token
   const mine = useQuery(api.messages.mine, enabled && device.settled ? (device.deviceId ? { deviceId: device.deviceId } : {}) : 'skip') as
     | MineView
     | undefined
@@ -123,7 +132,7 @@ export function useSent({
   useEffect(() => {
     if (!privateKey) return
     for (const r of serverRows) {
-      for (const kind of ['title', 'reply'] as Kind[]) {
+      for (const kind of ['title', 'reply'] as const satisfies readonly Kind[]) {
         const sealed = r[kind]
         if (!sealed) continue
         const id = `${kind}|${r.ref}|${sealed.ct}`
@@ -136,6 +145,27 @@ export function useSent({
       }
     }
   }, [serverRows, privateKey, opened])
+
+  // ---- the names of the files sent with a row (their key is sealed like the text) ----
+  const [fileLists, setFileLists] = useState<Map<string, FileEntry[] | null>>(() => new Map())
+  const filesPending = useRef(new Set<string>())
+  useEffect(() => {
+    if (!privateKey) return
+    for (const r of serverRows) {
+      if (!r.files?.key) continue
+      const id = `files|${r.ref}|${r.files.key.ct}`
+      if (fileLists.has(id) || filesPending.current.has(id)) continue
+      filesPending.current.add(id)
+      const names = r.files.names
+      void openRow(privateKey, r, 'files', r.files.key)
+        .then(async (b64) => (b64 === null ? null : await openNames(keyFrom(b64), names, r.ref)))
+        .catch(() => null)
+        .then((list) => {
+          filesPending.current.delete(id)
+          setFileLists((m) => new Map(m).set(id, list))
+        })
+    }
+  }, [serverRows, privateKey, fileLists])
 
   // ---- replies already shown on this device ----
   const [kept, setKept] = useState<Record<string, string> | null>(null)
@@ -159,6 +189,8 @@ export function useSent({
   // ---- optimistic rows, keyed by the ref made here ----
   const [locals, setLocals] = useState<Local[]>([])
   const plain = useRef(new Map<string, string>())
+  // The names of files sent from this tab, shown before (and instead of) opening them again.
+  const plainFiles = useRef(new Map<string, FileEntry[]>())
 
   const lastSeenOf = useCallback(
     (userId: string): number | null | undefined => {
@@ -228,7 +260,18 @@ export function useSent({
       replyPending,
       note,
       createdAt: r.createdAt,
+      ...filesOf(r),
     }
+  }
+
+  function filesOf(r: SentRow): Pick<Row, 'files' | 'filesSize'> {
+    if (!r.files) return {}
+    const mine = plainFiles.current.get(r.ref)
+    if (mine) return { files: mine }
+    const list = r.files.key ? fileLists.get(`files|${r.ref}|${r.files.key.ct}`) : null
+    // Still opening: the size alone until the names are there.
+    if (list) return { files: list }
+    return { filesSize: Math.max(0, r.files.size - 28) }
   }
 
   const known = new Set(serverRows.map((r) => r.ref))
@@ -248,6 +291,9 @@ export function useSent({
       const ref = newRef()
       plain.current.set(ref, task.title)
       const at = Date.now()
+      const attached = task.files ?? []
+      const entries = attached.map((f) => ({ name: cleanName(f.name), size: f.size }))
+      if (entries.length) plainFiles.current.set(ref, entries)
       const v0 = viewRef.current
       const row: Row = {
         taskRef: ref,
@@ -260,9 +306,12 @@ export function useSent({
         statusAt: at,
         replyPending: false,
         createdAt: at,
+        ...(entries.length ? { files: entries, upload: 0 } : {}),
       }
       setLocals((l) => [{ ref, toUserId: task.to, row }, ...l])
       const drop = () => setLocals((l) => l.filter((x) => x.ref !== ref))
+      const progress = (upload: number) =>
+        setLocals((l) => l.map((x) => (x.ref === ref && x.row.upload !== upload ? { ...x, row: { ...x.row, upload } } : x)))
       try {
         const dev = await ensureRef.current()
         const v = viewRef.current
@@ -271,6 +320,35 @@ export function useSent({
           return { ok: false, error: 'network' }
         }
         const contact = v.contacts.find((c) => c.userId === task.to)
+        const recipientDevices = task.to === v.me.userId ? v.me.devices : (contact?.devices ?? [])
+        let files: { keyB64: string; names: string } | undefined
+        if (attached.length) {
+          // Their Mac must take files, or the key has nowhere to go.
+          if (fileMacs(recipientDevices).length === 0) {
+            drop()
+            return { ok: false, error: 'no-file-device' }
+          }
+          let parts: { name: string; bytes: Uint8Array }[]
+          try {
+            parts = await Promise.all(attached.map(async (f) => ({ name: f.name, bytes: new Uint8Array(await f.arrayBuffer()) })))
+          } catch {
+            drop()
+            return { ok: false, error: 'files-read' }
+          }
+          const sealed = await sealFiles(ref, parts)
+          const jwt = tokenRef.current
+          if (!jwt) {
+            drop()
+            return { ok: false, error: 'files-auth' }
+          }
+          const up = await uploadBlob({ site: SITE_URL, token: jwt, ref, blob: sealed.blob, onProgress: progress })
+          if (!up.ok) {
+            drop()
+            const code = { 'too-large': 'files-too-large', 'rate-limited': 'files-quota', unauthorized: 'files-auth' }[up.error]
+            return { ok: false, error: code ?? 'files-upload' }
+          }
+          files = { keyB64: sealed.keyB64, names: sealed.names }
+        }
         const res = await sendSealed(sendMutation, {
           text: task.title,
           ref,
@@ -279,9 +357,10 @@ export function useSent({
           forAgent: task.forAgent,
           urgency: task.urgency,
           dueAt: task.dueAt,
-          recipientDevices: task.to === v.me.userId ? v.me.devices : (contact?.devices ?? []),
+          recipientDevices,
           myDevices: v.me.devices,
           own: dev.key && dev.deviceId ? { deviceId: dev.deviceId, publicKey: dev.key.publicKey } : null,
+          files,
         })
         if (res.ok) return { ok: true }
         drop()

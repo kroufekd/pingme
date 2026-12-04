@@ -37,6 +37,7 @@ vi.mock('convex/react', async () => {
 
 vi.mock('@convex-dev/auth/react', () => ({
   useAuthActions: () => ({ signIn: h.signIn, signOut: h.signOut }),
+  useAuthToken: () => 'test-jwt',
 }))
 
 const { App } = await import('@/components/app/app')

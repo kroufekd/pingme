@@ -741,6 +741,103 @@ body {
     animation: u-ring 1.6s var(--ease) 0.4s 2;
   }
 
+  /* ---- attached files: above the input, in the white space, so nothing moves ---- */
+  .pf-files {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: calc(100% + 42px);
+    display: flex;
+    flex-wrap: wrap-reverse;
+    gap: 6px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  .pf-files:not(.on) {
+    display: none;
+  }
+  .fchip {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    min-width: 0;
+    max-width: 100%;
+    height: 34px;
+    padding: 0 4px 0 11px;
+    border-radius: 11px;
+    background: var(--soft);
+    color: var(--ink);
+    font-size: 16px;
+    line-height: 1;
+    animation: u-chip 0.45s var(--spring);
+  }
+  .fchip > .ico {
+    flex: none;
+    color: var(--ink-2);
+  }
+  .fchip-n {
+    min-width: 0;
+    max-width: 22ch;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .fchip-s {
+    flex: none;
+    color: var(--ink-2);
+    font-size: 14px;
+    font-variant-numeric: tabular-nums lining-nums;
+  }
+  .fchip-x {
+    display: grid;
+    flex: none;
+    place-items: center;
+    width: 26px;
+    height: 26px;
+    border-radius: 8px;
+    color: var(--quiet);
+    cursor: pointer;
+    transition:
+      background 0.2s var(--ease),
+      color 0.2s var(--ease),
+      transform 0.4s var(--spring);
+  }
+  .fchip-x:hover {
+    background: var(--soft);
+    color: var(--ink);
+  }
+  .fchip-x:active {
+    transform: scale(0.88);
+  }
+  .fchip-x:focus-visible {
+    outline: 2px solid var(--ink);
+    outline-offset: 1px;
+  }
+  @keyframes u-chip {
+    from {
+      opacity: 0;
+      transform: translateY(6px) scale(0.96);
+    }
+  }
+  /* Files over the page: the line turns into a dashed drop target. */
+  .drag .line {
+    border-bottom-style: dashed;
+    border-bottom-color: var(--ink);
+  }
+  .drag input.pf-in::placeholder {
+    color: var(--ink);
+    font-style: normal;
+  }
+  .tool.has-files {
+    color: var(--ink);
+  }
+  @media (max-width: 440px) {
+    .tools {
+      gap: 8px;
+    }
+  }
+
   /* ---- later: day and time. Its row is always there, so nothing below moves. ---- */
   .pf-later {
     display: flex;
@@ -993,6 +1090,54 @@ body {
   }
   .it-r > span:last-child {
     overflow-wrap: anywhere;
+  }
+  /* The files that went with it: one quiet line, names cut short, size at the end. */
+  .it-f {
+    position: relative;
+    display: flex;
+    gap: 7px;
+    align-items: center;
+    min-width: 0;
+    color: var(--ink-2);
+    font-size: 15px;
+    line-height: 22px;
+  }
+  .it-f .ico {
+    flex: none;
+  }
+  .it-fn {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .it-fs {
+    flex: none;
+    font-size: 14px;
+    font-variant-numeric: tabular-nums lining-nums;
+  }
+  .it-f.it-miss .it-fn {
+    font-style: italic;
+  }
+  /* Upload progress: a hairline under the names that fills up. */
+  .it-up {
+    position: absolute;
+    left: 21px;
+    right: 0;
+    bottom: -2px;
+    height: 2px;
+    border-radius: 1px;
+    background: var(--soft);
+    overflow: hidden;
+  }
+  .it-up::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    background: var(--u, var(--ink));
+    transform: scaleX(var(--p, 0));
+    transform-origin: left;
+    transition: transform 0.25s var(--ease);
   }
   .it.gone .it-t {
     color: var(--ink-2);

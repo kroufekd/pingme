@@ -5,7 +5,8 @@ import type { Urgency } from './tasks'
 
 // Shapes from docs/device-api.md (contacts.list, messages.send, messages.mine).
 
-export type DeviceInfo = { deviceId: string; kind: 'mac' | 'web'; publicKey: string }
+/** `files`: a Mac whose app takes files (only those get a ping's file key). */
+export type DeviceInfo = { deviceId: string; kind: 'mac' | 'web'; publicKey: string; files?: boolean }
 export type MyDevice = DeviceInfo & { name: string; createdAt: number; lastSeen: number }
 export type Contact = {
   userId: string
@@ -40,6 +41,8 @@ export type SentRow = {
   title: Sealed | null
   reply: Sealed | null
   replyAt: number | null
+  /** Files sent with it: the sealed list of names and the file key sealed for this device. */
+  files?: { size: number; names: string; key: Sealed | null }
 }
 export type MineView = { status: 'signedOut' } | { status: 'notMember' } | { status: 'member'; deviceActive: boolean; rows: SentRow[] }
 
@@ -52,6 +55,7 @@ export type SendArgs = {
   repeat?: Repeat
   envelopes: Envelope[]
   titleEnvelopes: Envelope[]
+  files?: { names: string; envelopes: Envelope[]; titleEnvelopes: Envelope[] }
 }
 export type SendReply = { ok: true; ref: string } | { ok: false; error: string; devices?: DeviceInfo[]; myDevices?: DeviceInfo[] }
 
@@ -60,6 +64,11 @@ export const ONLINE_MS = 12 * 60_000
 
 export function isOnline(macLastSeen: number | null | undefined, now: number) {
   return typeof macLastSeen === 'number' && now - macLastSeen < ONLINE_MS
+}
+
+/** Macs that can receive files: only they get the file key, and without one the files cannot be sent. */
+export function fileMacs(devices: DeviceInfo[]) {
+  return devices.filter((d) => d.kind === 'mac' && d.files === true)
 }
 
 function unique(devices: { deviceId: string; publicKey: string }[]) {
@@ -85,9 +94,12 @@ export async function sendSealed(
     recipientDevices: DeviceInfo[]
     myDevices: DeviceInfo[]
     own?: { deviceId: string; publicKey: string } | null
+    /** Files already uploaded under `ref`: the key (base64) and the sealed names (lib/files.ts). */
+    files?: { keyB64: string; names: string }
   },
 ): Promise<SendReply> {
   const aad = aadFor({ kind: 'title', ref: p.ref, from: p.from, to: p.to })
+  const fileAad = aadFor({ kind: 'files', ref: p.ref, from: p.from, to: p.to })
   const build = async (recipient: DeviceInfo[], mine: { deviceId: string; publicKey: string }[]): Promise<SendArgs> => ({
     ref: p.ref,
     to: p.to,
@@ -96,6 +108,16 @@ export async function sendSealed(
     ...(p.forAgent ? {} : { dueAt: p.dueAt }),
     envelopes: await sealEnvelopes(unique(recipient.filter((d) => d.kind === 'mac')), p.text, aad),
     titleEnvelopes: await sealEnvelopes(unique(mine), p.text, aad),
+    ...(p.files
+      ? {
+          files: {
+            names: p.files.names,
+            // Only Macs that take files get the key; an older Mac shows the text alone.
+            envelopes: await sealEnvelopes(unique(fileMacs(recipient)), p.files.keyB64, fileAad),
+            titleEnvelopes: await sealEnvelopes(unique(mine), p.files.keyB64, fileAad),
+          },
+        }
+      : {}),
   })
   const first = await send(await build(p.recipientDevices, [...(p.own ? [p.own] : []), ...p.myDevices]))
   if (first.ok || first.error !== 'stale-devices') return first

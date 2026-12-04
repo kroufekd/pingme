@@ -384,6 +384,13 @@ A Mac says it takes files with `"caps": ["files"]` on `/device/sync`; from then 
 this device's envelope or `null`). An unsent upload is deleted after an hour, a sent blob at the
 latest with its ping (7 days after it is due).
 
+On the Mac (local only, never sent): an agent's `ping` with `files` writes a request to
+`~/Library/Application Support/pingme/outgoing/<ref>.json`; the app shows it on the island and
+marks it `.shown`, a click on Cancel writes `.cancel`, and the MCP side sends only after 10 seconds
+without one. Save writes the opened files to `~/Downloads/pingme/<sender>/<date>-<ref>/` with the
+quarantine flag; To agent does the same and adds `agent-inbox/<ref>.json` (paths, sender, ping
+text), which the MCP `inbox` tool reads and removes.
+
 ## Mac: device API
 
 Every call below needs `Authorization: Device <token>`. A missing, unknown or revoked token is

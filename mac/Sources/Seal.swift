@@ -14,7 +14,8 @@ enum Seal {
 
     typealias PrivateKey = Curve25519.KeyAgreement.PrivateKey
 
-    enum Kind: String { case title, reply }
+    /// title: the ping text. reply: the reply. files: the key of the ping's files (Files.swift).
+    enum Kind: String { case title, reply, files }
 
     /// Output of `seal`, base64.
     struct Sealed: Codable, Equatable {

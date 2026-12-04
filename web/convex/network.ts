@@ -875,6 +875,7 @@ export async function contactsView(ctx: QueryCtx, user: Doc<"users">, now: numbe
         name: d.name,
         createdAt: d.createdAt,
         lastSeen: d.lastSeen,
+        ...(d.files ? { files: true } : {}),
       })),
     },
     contacts,

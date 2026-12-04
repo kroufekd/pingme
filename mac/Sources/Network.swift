@@ -22,6 +22,8 @@ struct IncomingPing: Equatable {
     var createdAt: Double
     /// Legacy remote MCP (`Net.isLegacy`): plaintext both ways, marked on the island.
     var plain: Bool
+    /// Files with the ping (never downloaded here: only the list and the key).
+    var files: PingFiles? = nil
 }
 
 enum Net {
@@ -67,7 +69,10 @@ enum Net {
             ref: item.ref, title: title, unreadable: unreadable, fromUserId: item.fromUserId, toUserId: item.toUserId,
             fromName: String(item.fromName.prefix(kNameMax)), fromAgent: item.fromAgent.map { String($0.prefix(40)) },
             forAgent: item.forAgent, urgency: Urgency(rawValue: item.urgency)?.rawValue ?? "green", dueAt: item.dueAt,
-            repeat: Recurrence.valid(item.repeat), createdAt: item.createdAt, plain: legacy)
+            repeat: Recurrence.valid(item.repeat), createdAt: item.createdAt, plain: legacy,
+            files: item.files.flatMap { f in
+                item.unencrypted ? nil : item.fromUserId.map { Files.open(f, ref: item.ref, from: $0, to: item.toUserId, key: key) }
+            })
     }
 
     /// A reply goes out as plaintext only for a legacy ping, which never has a user sender. Also guards
@@ -103,6 +108,18 @@ enum Net {
         let macs = recipient.filter(\.isMac).map { ($0.deviceId, $0.publicKey) }
         let own = mine.map { ($0.deviceId, $0.publicKey) }
         return (try Seal.sealEnvelopes(macs, plaintext: text, aad: aad), try Seal.sealEnvelopes(own, plaintext: text, aad: aad))
+    }
+
+    /// The file key of a ping: one copy for each of the recipient's Macs that take files (the server wants
+    /// exactly those), one for each of your own devices, so they can list what you sent.
+    static func sealFileKey(_ files: Files.Sealed, ref: String, from: String, to: String, recipient: [DeviceInfo],
+                            mine: [DeviceInfo]) throws -> DeviceAPI.FilesOut {
+        let aad = try Seal.aad(kind: .files, ref: ref, from: from, to: to)
+        let takers = recipient.filter(\.takesFiles).map { ($0.deviceId, $0.publicKey) }
+        let own = mine.map { ($0.deviceId, $0.publicKey) }
+        return DeviceAPI.FilesOut(names: files.names,
+                                  envelopes: try Seal.sealEnvelopes(takers, plaintext: files.keyB64, aad: aad),
+                                  titleEnvelopes: try Seal.sealEnvelopes(own, plaintext: files.keyB64, aad: aad))
     }
 
     // MARK: Reply outcome
