@@ -55,6 +55,8 @@ export const MAX_AGENT = 40
 /** Files of one ping: 10 MB of plaintext, sealed as one blob (12 byte nonce and 16 byte tag on top). */
 export const MAX_FILE_BYTES = 10 * 1024 * 1024
 export const MAX_BLOB = MAX_FILE_BYTES + 28
+/** Nonce and tag alone: the files are all empty. */
+export const MIN_BLOB = 28
 /** Base64 of the sealed list of file names (at most 10 names, the clients cap each at 120 characters). */
 export const MAX_NAMES_CT = 8192
 /** Bytes of files one person may upload in a day. */
@@ -225,6 +227,23 @@ export async function removeMember(ctx: MutationCtx, userId: Id<"users">, now: n
   for (const m of await ctx.db.query("messages").withIndex("by_toUserId", (q) => q.eq("toUserId", userId)).take(1000)) {
     await ctx.db.delete(m._id)
   }
+  // Their files, sent or only uploaded, and files sent to them.
+  for (const b of await ctx.db.query("blobs").withIndex("by_ownerId", (q) => q.eq("ownerId", userId)).take(500)) {
+    await dropBlob(ctx, b)
+  }
+  for (const b of await ctx.db.query("blobs").withIndex("by_toUserId", (q) => q.eq("toUserId", userId)).take(500)) {
+    await dropBlob(ctx, b)
+  }
+}
+
+/** Deletes the stored ciphertext and its row. */
+export async function dropBlob(ctx: MutationCtx, b: Doc<"blobs">) {
+  try {
+    await ctx.storage.delete(b.storageId)
+  } catch {
+    // Already gone from storage: the row still goes.
+  }
+  await ctx.db.delete(b._id)
 }
 
 /** Drops an email from the code allowlist unless a member uses it. */

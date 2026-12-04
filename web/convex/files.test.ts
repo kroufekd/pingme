@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest"
 import { api, internal } from "./_generated/api"
 import type { Id } from "./_generated/dataModel"
 import { HOUR, sha256Hex } from "./model"
-import { FILE_DAY_BYTES, MAX_BLOB, pairCode } from "./network"
+import { FILE_DAY_BYTES, MAX_BLOB, pairCode, removeMember } from "./network"
 import schema from "./schema"
 import { PAIR_INFO, generateKeyPair, openWithInfo, pairTokenAad } from "../src/lib/seal"
 
@@ -285,7 +285,32 @@ describe("files", () => {
     expect((await upload(t, n.vMac.token, newRef(), bytes(1000))).status).toBe(429)
     expect((await upload(t, n.vMac.token, newRef(), bytes(400))).status).toBe(200)
     expect((await upload(t, n.vMac.token, newRef(), bytes(200))).status).toBe(429)
+    // Only empty files: nonce and tag alone still go.
+    expect((await upload(t, n.vMac.token, newRef(), bytes(27))).status).toBe(400)
+    expect((await upload(t, n.vMac.token, newRef(), bytes(28))).status).toBe(200)
+    expect(await stored(t)).toBe(2)
+  })
+
+  test("a person taken out of the network leaves no files behind: theirs, unsent, and those sent to them", async () => {
+    const t = setup()
+    const n = await network(t)
+    await syncFiles(t, n.dMac.token)
+    await sendWithFiles(t, n)
+    expect((await upload(t, n.vMac.token, newRef(), bytes(500))).status).toBe(200)
+    expect((await upload(t, n.cMac.token, newRef(), bytes(500))).status).toBe(200)
+    expect(await blobs(t)).toHaveLength(3)
+
+    await t.run((ctx) => removeMember(ctx, n.V.userId as Id<"users">, Date.now()))
+    expect((await blobs(t)).map((b) => b.ownerId)).toEqual([n.C.userId])
     expect(await stored(t)).toBe(1)
+
+    // And files sent to someone who leaves.
+    const t2 = setup()
+    const m = await network(t2)
+    await syncFiles(t2, m.dMac.token)
+    await sendWithFiles(t2, m)
+    await t2.run((ctx) => removeMember(ctx, m.D.userId as Id<"users">, Date.now()))
+    expect(await blobs(t2)).toEqual([])
   })
 
   test("the web uploads with its sign-in, cross-origin; strangers and signed-out get 401", async () => {

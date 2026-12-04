@@ -4,7 +4,7 @@ import { httpAction } from "./_generated/server"
 import type { ActionCtx } from "./_generated/server"
 import type { Id } from "./_generated/dataModel"
 import { sha256Hex } from "./model"
-import { MAX_BLOB, MAX_ENVELOPES, MAX_NAMES_CT, RE_ANY_REF, RE_REF, RE_TOKEN, inviteUrl, randomToken } from "./network"
+import { MAX_BLOB, MAX_ENVELOPES, MIN_BLOB, MAX_NAMES_CT, RE_ANY_REF, RE_REF, RE_TOKEN, inviteUrl, randomToken } from "./network"
 import type { DeviceStatus, EnvelopeIn, FilesIn, TaskState } from "./validators"
 // The same HPKE code the web uses (pure JS X25519 and ChaCha20, WebCrypto HKDF).
 import { PAIR_INFO, pairTokenAad, sealWithInfo } from "../src/lib/seal"
@@ -156,7 +156,7 @@ async function storeUpload(ctx: ActionCtx, req: Request, who: { userId: Id<"user
   if (declared > who.left) return failure({ error: "rate-limited" })
   const blob = await req.blob()
   if (blob.size > MAX_BLOB) return failure({ error: "too-large" })
-  if (blob.size < 29) return bad()
+  if (blob.size < MIN_BLOB) return bad()
   if (blob.size > who.left) return failure({ error: "rate-limited" })
   const storageId = await ctx.storage.store(blob)
   let r: { ok: true; size: number } | { ok: false; error: string }

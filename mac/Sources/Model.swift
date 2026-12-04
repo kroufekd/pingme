@@ -288,8 +288,14 @@ final class TaskStore: ObservableObject {
             try? FileManager.default.copyItem(at: url, to: backup)
             return
         }
-        pending = saved.pending
-        done = saved.done
+        // A download the app did not live to finish can be started again.
+        func unstuck(_ t: TodoTask) -> TodoTask {
+            var t = t
+            if t.files?.state == .saving { t.files?.state = .failed }
+            return t
+        }
+        pending = saved.pending.map(unstuck)
+        done = saved.done.map(unstuck)
         acks = saved.acks
         seen = saved.seen
         outbox = saved.outbox ?? []

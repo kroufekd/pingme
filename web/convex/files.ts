@@ -7,9 +7,11 @@ import {
   BLOB_PENDING_TTL,
   FILE_DAY_BYTES,
   MAX_BLOB,
+  MIN_BLOB,
   RE_REF,
   bytesLeft,
   deviceForToken,
+  dropBlob,
   memberOf,
   networkMember,
   takeBytes,
@@ -74,7 +76,7 @@ export const uploaded = internalMutation({
     const meta = await ctx.db.system.get(storageId)
     if (!meta) return { ok: false as const, error: "too-large" as const }
     const size = meta.size
-    if (size < 29 || size > MAX_BLOB) return { ok: false as const, error: "too-large" as const }
+    if (size < MIN_BLOB || size > MAX_BLOB) return { ok: false as const, error: "too-large" as const }
     // Sent already (a ping with this ref exists) or someone else's upload: the ref is not free.
     const status = await ctx.db
       .query("taskStatus")
@@ -161,12 +163,4 @@ export const done = internalMutation({
   },
 })
 
-/** Deletes the stored ciphertext and its row. */
-export async function dropBlob(ctx: MutationCtx, b: Doc<"blobs">) {
-  try {
-    await ctx.storage.delete(b.storageId)
-  } catch {
-    // Already gone from storage: the row still goes.
-  }
-  await ctx.db.delete(b._id)
-}
+export { dropBlob }

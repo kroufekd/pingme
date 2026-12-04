@@ -211,6 +211,8 @@ export default defineSchema({
     doneBy: v.optional(v.array(v.id("devices"))),
   })
     .index("by_ref", ["ref"])
+    .index("by_ownerId", ["ownerId"])
+    .index("by_toUserId", ["toUserId"])
     .index("by_expiresAt", ["expiresAt"]),
 
   // A Mac asking to join an account. The browser approves it with the hash of the secret

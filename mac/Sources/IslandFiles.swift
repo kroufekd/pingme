@@ -6,7 +6,8 @@ import SwiftUI
 
 /// One agent's files waiting on the island (Outgoing.Item), from the moment the card showed them.
 struct OutgoingRow: Identifiable, Equatable {
-    enum State: Equatable { case counting, cancelled, sending }
+    /// `stopped`: the agent was gone when the 10 seconds ended, so nothing went.
+    enum State: Equatable { case counting, cancelled, sending, stopped }
     var item: Outgoing.Item
     var shownAt: Date
     var state: State = .counting
@@ -68,11 +69,26 @@ struct FileRows: View {
 struct OutgoingCard: View {
     @ObservedObject var model: IslandModel
     let actions: IslandActions
+    static let shown = 3
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            ForEach(Array(model.outgoing.prefix(3).enumerated()), id: \.element.id) { i, row in
+            ForEach(Array(model.outgoing.prefix(Self.shown).enumerated()), id: \.element.id) { i, row in
                 OutgoingBlock(row: row, model: model, actions: actions, order: 1 + i)
+            }
+            // More agents at once than fit: they count down too, so they can be cancelled here.
+            let more = model.outgoing.dropFirst(Self.shown).filter { $0.state == .counting }
+            if !more.isEmpty {
+                HStack(spacing: 8) {
+                    Text("+\(more.count) more from agents")
+                        .font(Geist.font(12.5, 500))
+                        .foregroundStyle(Ink.on2)
+                    Spacer(minLength: 0)
+                    Button { for r in more { actions.cancelOutgoing(r.id) } } label: { QLabel(icon: "x", text: "Cancel them") }
+                        .buttonStyle(QStyle())
+                        .accessibilityLabel("Cancel sending files from \(more.count) more agents")
+                }
+                .transition(.opacity)
             }
         }
         .padding(.top, 6)
@@ -141,6 +157,8 @@ private struct OutgoingBlock: View {
             ResultLine(icon: "x", text: "Cancelled. Nothing was sent.")
         case .sending:
             ResultLine(icon: "send", text: "Sending to \(row.item.to)")
+        case .stopped:
+            ResultLine(icon: "x", text: "Not sent. The agent stopped.")
         }
     }
 

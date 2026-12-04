@@ -22,7 +22,7 @@ enum SnapshotState: String, CaseIterable {
     case taskUnreadable = "task-unreadable", taskPlain = "task-plain", taskHidden = "task-hidden"
     // Files.
     case outgoing, outgoingCancelled = "outgoing-cancelled", taskFiles = "task-files", taskFilesSaved = "task-files-saved"
-    case taskFilesUnreadable = "task-files-unreadable"
+    case taskFilesUnreadable = "task-files-unreadable", outgoingMany = "outgoing-many", outgoingStopped = "outgoing-stopped"
 
     /// Height of the desktop slice, as in the design (`--h`).
     var deskHeight: CGFloat {
@@ -35,7 +35,8 @@ enum SnapshotState: String, CaseIterable {
         case .peopleEmpty, .pair, .pairing, .pairFailed, .pairDone, .keyLocked, .keyStuck: return 150
         case .agentTriage: return 270
         case .agentDone, .agentReply: return 210
-        case .outgoing, .outgoingCancelled, .taskFiles: return 300
+        case .outgoing, .outgoingCancelled, .taskFiles, .outgoingStopped: return 300
+        case .outgoingMany: return 560
         case .taskFilesSaved, .taskFilesUnreadable: return 240
         default: return 180
         }
@@ -127,6 +128,21 @@ private func fill(_ model: IslandModel, state: SnapshotState, now: Date) {
         ], at: now.ms, text: "Here are the pricing drafts and screenshots from the review")
         model.outgoing = [OutgoingRow(item: item, shownAt: now.addingTimeInterval(-3.4),
                                       state: state == .outgoing ? .counting : .cancelled, endedAt: state == .outgoing ? nil : now)]
+    case .outgoingStopped:
+        model.mode = .outgoing
+        model.shown = .outgoing
+        let item = Outgoing.Item(ref: "snapshotRefSnapshot01", to: "Kuba", agent: "Claude Code",
+                                 entries: [.init(name: "notes.md", size: 4_200)], at: now.ms, text: "The notes from today")
+        model.outgoing = [OutgoingRow(item: item, shownAt: now.addingTimeInterval(-12), state: .stopped, endedAt: now)]
+    case .outgoingMany:
+        model.mode = .outgoing
+        model.shown = .outgoing
+        model.outgoing = (0..<5).map { i in
+            let item = Outgoing.Item(ref: "snapshotRefSnapshot0\(i)", to: ["Kuba", "Viki", "Petr", "Jana", "Ota"][i],
+                                     agent: i % 2 == 0 ? "Claude Code" : "Codex",
+                                     entries: [.init(name: "report-\(i + 1).pdf", size: 120_000 * (i + 1))], at: now.ms)
+            return OutgoingRow(item: item, shownAt: now.addingTimeInterval(-2 - Double(i)))
+        }
     case .taskFiles, .taskFilesSaved, .taskFilesUnreadable:
         var t = sample("Contract draft and the photos from Saturday", from: "Kuba", kind: .person, urgency: .orange, showAt: now)
         t.fromUserId = "u-kuba"

@@ -36,6 +36,8 @@ enum FileSend {
         let name = url.lastPathComponent
         if name.hasPrefix(".") { return "it is a hidden file" }
         if let bad = url.pathComponents.first(where: { secretFolders.contains($0) }) { return "it is inside \(bad)" }
+        // Hidden folders hold app settings, tokens and session logs (~/.codex, ~/.claude, ~/.zsh_sessions).
+        if let bad = url.pathComponents.dropLast().first(where: { $0.hasPrefix(".") }) { return "it is inside the hidden folder \(bad)" }
         if secretName(name) { return "its name says it holds a key or credentials" }
         if path.contains("/Application Support/pingme") { return "it is pingme's own data" }
         return nil
@@ -164,6 +166,12 @@ enum Outgoing {
             out.append(item)
         }
         return out.sorted { $0.at < $1.at }
+    }
+
+    /// App side: a request whose agent is gone (it removes its own files as soon as it decides).
+    static func drop(_ ref: String, dir: URL = folder()) {
+        guard AgentSent.validRef(ref) else { return }
+        cleanup(dir, ref)
     }
 
     /// App side: the card is on screen; the 10 seconds start now.

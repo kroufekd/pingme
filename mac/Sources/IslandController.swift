@@ -492,14 +492,25 @@ final class IslandController {
     // MARK: Files
 
     /// An agent's files wait on the island for 10 seconds (Outgoing, the MCP side waits for the verdict).
+    /// Requests already on the island, so one is never shown twice.
+    private var outgoingSeen = Set<String>()
+
     private func tickOutgoing(_ now: Date) {
         let waiting = Outgoing.pending()
         guard !waiting.isEmpty || !model.outgoing.isEmpty else { return }
         let refs = Set(waiting.map(\.ref))
         var rows = model.outgoing
         var fresh = false
-        for item in waiting where !rows.contains(where: { $0.id == item.ref }) {
+        for item in waiting where !outgoingSeen.contains(item.ref) {
+            // A request older than the agent's wait for the card: its agent is gone (killed before it cleaned up).
+            if now.ms - item.at > (Outgoing.appWait + 2) * 1000 {
+                Outgoing.drop(item.ref)
+                continue
+            }
+            // Only while the person is at the Mac (unlocked, in use). Otherwise the agent hears nothing and sends nothing.
+            guard presence.active else { continue }
             // From now on the 10 seconds run on both sides.
+            outgoingSeen.insert(item.ref)
             Outgoing.markShown(item.ref)
             rows.append(OutgoingRow(item: item, shownAt: now))
             fresh = true
@@ -508,11 +519,19 @@ final class IslandController {
             rows[i].state = .sending
             rows[i].endedAt = now
         }
+        // The agent removes its request the moment it decides. Still there well after the 10 seconds: it stopped.
+        for i in rows.indices where rows[i].state == .sending && refs.contains(rows[i].id)
+            && now.timeIntervalSince(rows[i].endedAt ?? now) >= 1.2 {
+            Outgoing.drop(rows[i].id)
+            rows[i].state = .stopped
+            rows[i].endedAt = now
+        }
         rows.removeAll { r in
             // The agent gave up (its session ended): nothing goes, nothing to say.
             if r.state == .counting { return !refs.contains(r.id) }
             return now.timeIntervalSince(r.endedAt ?? now) >= 1.6
         }
+        outgoingSeen = outgoingSeen.filter { ref in refs.contains(ref) || rows.contains { $0.id == ref } }
         if rows != model.outgoing { model.outgoing = rows }
         if fresh {
             if target != .outgoing {
