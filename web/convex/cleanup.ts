@@ -60,9 +60,9 @@ export const run = internalMutation({
 })
 
 /**
- * Hourly: deletes expired messages (undelivered after 7 days), expired pairing requests
- * (10 minutes), finished rate limit windows and expired files (unsent uploads after an hour,
- * sent ones with their ping). Bounded index ranges, as above.
+ * Every hour (crons.ts): deletes expired messages (undelivered after 7 days), expired pairing
+ * requests (10 minutes), finished rate limit windows and expired files (unsent uploads after an
+ * hour, sent ones with their ping). Bounded index ranges, as above.
  */
 export const network = internalMutation({
   args: {},
